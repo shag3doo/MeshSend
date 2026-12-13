@@ -633,7 +633,9 @@ func discoverTailnetCLI(ctx context.Context, defaultPort int) ([]Peer, error) {
 	}
 	cmdCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(cmdCtx, binPath, "status", "--json").Output()
+	cmd := exec.CommandContext(cmdCtx, binPath, "status", "--json")
+	hideWindow(cmd)
+	out, err := cmd.Output()
 	if err != nil {
 		return nil, err
 	}

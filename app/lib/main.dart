@@ -576,8 +576,22 @@ class _HomeScreenState extends State<HomeScreen> {
                             ],
                           ],
                         ),
-                        subtitle: Text(peer.primaryAddr),
-                        secondary: _RouteBadge(kind: peer.routeBadge),
+                        subtitle: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(peer.primaryAddr),
+                            const SizedBox(height: 4),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              children: peer.endpoints
+                                  .map((e) => e.kind)
+                                  .toSet()
+                                  .map((kind) => _RouteBadge(kind: kind))
+                                  .toList(),
+                            ),
+                          ],
+                        ),
                       );
                     },
                   ),
