@@ -62,6 +62,17 @@ class MeshSendBindings {
   late final _meshsend_set_output_dir = _meshsend_set_output_dirPtr
       .asFunction<ffi.Pointer<ffi.Char> Function(ffi.Pointer<ffi.Char>)>();
 
+  ffi.Pointer<ffi.Char> meshsend_set_pin(ffi.Pointer<ffi.Char> pin) {
+    return _meshsend_set_pin(pin);
+  }
+
+  late final _meshsend_set_pinPtr = _lookup<
+      ffi.NativeFunction<
+          ffi.Pointer<ffi.Char> Function(
+              ffi.Pointer<ffi.Char>)>>('meshsend_set_pin');
+  late final _meshsend_set_pin = _meshsend_set_pinPtr
+      .asFunction<ffi.Pointer<ffi.Char> Function(ffi.Pointer<ffi.Char>)>();
+
   ffi.Pointer<ffi.Char> meshsend_poll_received_text() {
     return _meshsend_poll_received_text();
   }
@@ -70,6 +81,16 @@ class MeshSendBindings {
       _lookup<ffi.NativeFunction<ffi.Pointer<ffi.Char> Function()>>(
           'meshsend_poll_received_text');
   late final _meshsend_poll_received_text = _meshsend_poll_received_textPtr
+      .asFunction<ffi.Pointer<ffi.Char> Function()>();
+
+  ffi.Pointer<ffi.Char> meshsend_poll_file_events() {
+    return _meshsend_poll_file_events();
+  }
+
+  late final _meshsend_poll_file_eventsPtr =
+      _lookup<ffi.NativeFunction<ffi.Pointer<ffi.Char> Function()>>(
+          'meshsend_poll_file_events');
+  late final _meshsend_poll_file_events = _meshsend_poll_file_eventsPtr
       .asFunction<ffi.Pointer<ffi.Char> Function()>();
 
   ffi.Pointer<ffi.Char> meshsend_send(

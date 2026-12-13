@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -52,6 +53,8 @@ class _HomeScreenState extends State<HomeScreen> {
   final List<MeshPeer> _manualPeers = [];
   final Set<String> _selectedIds = {};
   final List<ReceivedTextMessage> _receivedTexts = [];
+  final Map<String, FileReceiveEvent> _activeReceives = {};
+  final List<FileReceiveEvent> _receivedFiles = [];
 
   TransferProgress? _progress;
   bool _sending = false;
@@ -85,12 +88,21 @@ class _HomeScreenState extends State<HomeScreen> {
     if (bridge == null) return;
     try {
       final list = bridge.listPeers();
-      final incoming = bridge.pollReceivedText();
+      final incomingTexts = bridge.pollReceivedText();
+      final fileEvents = bridge.pollFileEvents();
       if (mounted) {
         setState(() {
           _discoveredPeers = list;
-          if (incoming.isNotEmpty) {
-            _receivedTexts.insertAll(0, incoming.reversed);
+          if (incomingTexts.isNotEmpty) {
+            _receivedTexts.insertAll(0, incomingTexts.reversed);
+          }
+          for (final ev in fileEvents) {
+            if (ev.status == 'completed') {
+              _activeReceives.remove(ev.sessionId);
+              _receivedFiles.insert(0, ev);
+            } else {
+              _activeReceives[ev.sessionId] = ev;
+            }
           }
         });
       }
@@ -110,6 +122,24 @@ class _HomeScreenState extends State<HomeScreen> {
 
   List<MeshPeer> get _selectedPeers =>
       _allPeers.where((p) => _selectedIds.contains(p.deviceId)).toList();
+
+  Future<void> _revealInFileManager(String filePath) async {
+    try {
+      if (Platform.isMacOS) {
+        await Process.run('open', ['-R', filePath]);
+      } else if (Platform.isWindows) {
+        await Process.run('explorer', ['/select,$filePath']);
+      } else if (Platform.isLinux) {
+        await Process.run('xdg-open', [File(filePath).parent.path]);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not open folder: $e')),
+        );
+      }
+    }
+  }
 
   Future<void> _pickDownloadFolder() async {
     final bridge = _bridge;
@@ -140,12 +170,13 @@ class _HomeScreenState extends State<HomeScreen> {
     final bridge = _bridge;
     if (bridge == null) return;
     final pathController = TextEditingController(text: _nodeInfo?.outputDir ?? '');
+    final pinController = TextEditingController(text: _nodeInfo?.pin ?? '');
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Settings'),
         content: SizedBox(
-          width: 420,
+          width: 440,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -179,6 +210,19 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ],
               ),
+              const SizedBox(height: 16),
+              const Text('Receiver PIN (Optional Security)', style: TextStyle(fontWeight: FontWeight.w600)),
+              const SizedBox(height: 6),
+              TextField(
+                controller: pinController,
+                decoration: const InputDecoration(
+                  hintText: 'Leave empty to allow any sender',
+                  helperText: 'When set, senders must enter this PIN before sending files or text.',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                  prefixIcon: Icon(Icons.lock_outline, size: 18),
+                ),
+              ),
             ],
           ),
         ),
@@ -186,19 +230,21 @@ class _HomeScreenState extends State<HomeScreen> {
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
           FilledButton(
             onPressed: () {
-              final next = pathController.text.trim();
-              if (next.isNotEmpty) {
-                try {
-                  final saved = bridge.setOutputDir(next);
-                  if (mounted) {
-                    setState(() => _nodeInfo = _nodeInfo?.copyWith(outputDir: saved));
-                  }
-                } catch (e) {
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('Invalid path: $e')),
-                    );
-                  }
+              try {
+                final nextDir = pathController.text.trim();
+                var updated = _nodeInfo;
+                if (nextDir.isNotEmpty && nextDir != _nodeInfo?.outputDir) {
+                  final savedDir = bridge.setOutputDir(nextDir);
+                  updated = updated?.copyWith(outputDir: savedDir);
+                }
+                final savedPin = bridge.setPin(pinController.text.trim());
+                updated = updated?.copyWith(pin: savedPin);
+                if (mounted) setState(() => _nodeInfo = updated);
+              } catch (e) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Could not save settings: $e')),
+                  );
                 }
               }
               Navigator.pop(ctx);
@@ -209,6 +255,42 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
     pathController.dispose();
+    pinController.dispose();
+  }
+
+  Future<String?> _promptForPin() async {
+    final controller = TextEditingController();
+    final pin = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.lock_outline),
+            SizedBox(width: 8),
+            Text('Receiver PIN Required'),
+          ],
+        ),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          obscureText: true,
+          decoration: const InputDecoration(
+            hintText: 'Enter receiver PIN',
+            border: OutlineInputBorder(),
+          ),
+          onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+            child: const Text('Send'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    return (pin == null || pin.isEmpty) ? null : pin;
   }
 
   void _openSupportDialog() {
@@ -269,18 +351,35 @@ class _HomeScreenState extends State<HomeScreen> {
     final paths = result.paths.whereType<String>().toList();
     if (paths.isEmpty) return;
 
+    await _sendFilesWithPinRetry(bridge, paths, targets, pin: '');
+  }
+
+  Future<void> _sendFilesWithPinRetry(
+    MeshSendBridge bridge,
+    List<String> paths,
+    List<MeshPeer> targets, {
+    required String pin,
+  }) async {
     setState(() {
       _sending = true;
       _progress = null;
     });
     try {
-      await bridge.sendFiles(paths, targets);
+      await bridge.sendFiles(paths, targets, pin: pin);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Sent ${paths.length} file(s) to ${targets.length} peer(s)')),
         );
       }
     } catch (e) {
+      if (mounted && e.toString().toLowerCase().contains('invalid pin')) {
+        setState(() => _sending = false);
+        final enteredPin = await _promptForPin();
+        if (enteredPin != null) {
+          await _sendFilesWithPinRetry(bridge, paths, targets, pin: enteredPin);
+        }
+        return;
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Send failed: $e')),
@@ -345,14 +444,30 @@ class _HomeScreenState extends State<HomeScreen> {
     controller.dispose();
     if (text == null || text.isEmpty) return;
 
+    await _sendTextWithPinRetry(bridge, text, targets, pin: '');
+  }
+
+  Future<void> _sendTextWithPinRetry(
+    MeshSendBridge bridge,
+    String text,
+    List<MeshPeer> targets, {
+    required String pin,
+  }) async {
     try {
-      await bridge.sendText(text, targets);
+      await bridge.sendText(text, targets, pin: pin);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Text sent')),
         );
       }
     } catch (e) {
+      if (mounted && e.toString().toLowerCase().contains('invalid pin')) {
+        final enteredPin = await _promptForPin();
+        if (enteredPin != null) {
+          await _sendTextWithPinRetry(bridge, text, targets, pin: enteredPin);
+        }
+        return;
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Send text failed: $e')),
@@ -397,12 +512,12 @@ class _HomeScreenState extends State<HomeScreen> {
             onPressed: _openSupportDialog,
           ),
           IconButton(
-            tooltip: 'Download Folder Settings',
+            tooltip: 'Settings (Download Folder & PIN)',
             icon: const Icon(Icons.settings_outlined),
             onPressed: _openSettingsDialog,
           ),
           IconButton(
-            tooltip: 'QR Pair / Tailcat',
+            tooltip: 'QR Pair / Add Peer',
             icon: const Icon(Icons.qr_code_2),
             onPressed: _openQrSheet,
           ),
@@ -440,6 +555,15 @@ class _HomeScreenState extends State<HomeScreen> {
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (_nodeInfo!.pin.isNotEmpty)
+                    const Padding(
+                      padding: EdgeInsets.only(right: 6),
+                      child: Chip(
+                        avatar: Icon(Icons.lock, size: 14),
+                        label: Text('PIN On'),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
                   IconButton(
                     tooltip: 'Change download folder',
                     icon: const Icon(Icons.folder_outlined, size: 20),
@@ -459,13 +583,122 @@ class _HomeScreenState extends State<HomeScreen> {
                   LinearProgressIndicator(value: _progress!.fraction),
                   const SizedBox(height: 4),
                   Text(
-                    '[${_progress!.mode}] ${_progress!.target} — '
+                    'Sending [${_progress!.mode}] ${_progress!.target} — '
                     '${_progress!.chunksDone}/${_progress!.totalChunks} chunks',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ],
               ),
             ),
+          for (final rx in _activeReceives.values)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  LinearProgressIndicator(value: rx.fraction),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Receiving ${rx.fileNames.join(", ")} from ${rx.sender} — '
+                    '${rx.chunksDone}/${rx.totalChunks} chunks',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            ),
+          if (_receivedFiles.isNotEmpty) ...[
+            const Divider(height: 1),
+            Container(
+              constraints: const BoxConstraints(maxHeight: 180),
+              color: Theme.of(context).colorScheme.surfaceContainerLow,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 8, 4),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.download_done_rounded, size: 16),
+                        const SizedBox(width: 6),
+                        Text(
+                          'Received Files (${_receivedFiles.length})',
+                          style: Theme.of(context).textTheme.labelLarge,
+                        ),
+                        const Spacer(),
+                        TextButton(
+                          onPressed: () => setState(_receivedFiles.clear),
+                          child: const Text('Clear'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Flexible(
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                      itemCount: _receivedFiles.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 6),
+                      itemBuilder: (ctx, i) {
+                        final ev = _receivedFiles[i];
+                        final firstPath =
+                            ev.savedPaths.isNotEmpty ? ev.savedPaths.first : '';
+                        return Card(
+                          margin: EdgeInsets.zero,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 8),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        ev.fileNames.join(', '),
+                                        style: const TextStyle(
+                                            fontWeight: FontWeight.w600),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      Text(
+                                        'From ${ev.sender} • $firstPath',
+                                        style: Theme.of(context).textTheme.bodySmall,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                if (firstPath.isNotEmpty) ...[
+                                  IconButton(
+                                    tooltip: 'Copy file path',
+                                    icon: const Icon(Icons.copy, size: 18),
+                                    onPressed: () {
+                                      Clipboard.setData(
+                                          ClipboardData(text: firstPath));
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        const SnackBar(
+                                            content: Text('Copied file path')),
+                                      );
+                                    },
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Show in folder',
+                                    icon: const Icon(Icons.folder_open, size: 18),
+                                    onPressed: () =>
+                                        _revealInFileManager(firstPath),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           if (_receivedTexts.isNotEmpty) ...[
             const Divider(height: 1),
             Container(
@@ -547,7 +780,7 @@ class _HomeScreenState extends State<HomeScreen> {
             child: peers.isEmpty
                 ? const Center(
                     child: Text(
-                      'Scanning LAN & Tailnet for peers…\nOr tap QR to add a remote Tailcat peer.',
+                      'Scanning LAN & Tailnet for peers…\nOr tap QR to add a peer by Tailcat URI or IP.',
                       textAlign: TextAlign.center,
                     ),
                   )

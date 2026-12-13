@@ -43,6 +43,9 @@ var (
 
 	rxTextMu sync.Mutex
 	rxTexts  []receivedText
+
+	rxFileMu     sync.Mutex
+	rxFileEvents []core.FileReceiveEvent
 )
 
 //export meshsend_start
@@ -56,6 +59,7 @@ func meshsend_start(configPath *C.char, enableTailcat C.int) *C.char {
 			"device_id":    cfg.DeviceID,
 			"display_name": cfg.DisplayName,
 			"output_dir":   cfg.OutputDir,
+			"pin":          cfg.PIN,
 			"cert_fp":      srv.CertFingerprint(),
 			"tailcat_uri":  tailcatURIOrEmpty(cfg.TailcatAddr),
 		})
@@ -83,6 +87,11 @@ func meshsend_start(configPath *C.char, enableTailcat C.int) *C.char {
 			ReceivedAt: time.Now().Format(time.RFC3339),
 		})
 		rxTextMu.Unlock()
+	})
+	srv.SetFileEventHandler(func(ev core.FileReceiveEvent) {
+		rxFileMu.Lock()
+		rxFileEvents = append(rxFileEvents, ev)
+		rxFileMu.Unlock()
 	})
 	addr, err := srv.Start(fmt.Sprintf(":%d", cfg.ListenPort))
 	if err != nil {
@@ -167,12 +176,38 @@ func meshsend_set_output_dir(dir *C.char) *C.char {
 	return cJSON(map[string]any{"ok": true, "output_dir": cfg.OutputDir})
 }
 
+//export meshsend_set_pin
+func meshsend_set_pin(pin *C.char) *C.char {
+	mu.Lock()
+	defer mu.Unlock()
+	if cfg == nil {
+		return cError(fmt.Errorf("meshsend not started"))
+	}
+	cfg.PIN = strings.TrimSpace(C.GoString(pin))
+	if err := core.SaveConfig(cfgFilePath, cfg); err != nil {
+		return cError(err)
+	}
+	return cJSON(map[string]any{"ok": true, "pin": cfg.PIN})
+}
+
 //export meshsend_poll_received_text
 func meshsend_poll_received_text() *C.char {
 	rxTextMu.Lock()
 	batch := rxTexts
 	rxTexts = nil
 	rxTextMu.Unlock()
+	if len(batch) == 0 {
+		return C.CString("[]")
+	}
+	return cJSON(batch)
+}
+
+//export meshsend_poll_file_events
+func meshsend_poll_file_events() *C.char {
+	rxFileMu.Lock()
+	batch := rxFileEvents
+	rxFileEvents = nil
+	rxFileMu.Unlock()
 	if len(batch) == 0 {
 		return C.CString("[]")
 	}

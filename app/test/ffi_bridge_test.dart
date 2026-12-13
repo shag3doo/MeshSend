@@ -42,12 +42,19 @@ void main() {
       expect(receivedTexts.first.text, 'hello over dart ffi');
       expect(receivedTexts.first.sender, 'FFI-Node');
 
-      // 2. Update download path dynamically via FFI and verify file lands there
+      // 2. Update download path & PIN dynamically via FFI
       final customOut = '${tmpDir.path}/custom_downloads';
       expect(bridge.setOutputDir(customOut), customOut);
+      expect(bridge.setPin('9876'), '9876');
 
-      // 3. Send file over Isolate.run + NativeCallable.listener progress stream
-      await bridge.sendFiles([srcFile.path], [selfPeer]);
+      // Wrong PIN must be rejected
+      await expectLater(
+        bridge.sendFiles([srcFile.path], [selfPeer], pin: '0000'),
+        throwsA(isA<StateError>()),
+      );
+
+      // 3. Send file with valid PIN over Isolate.run + NativeCallable.listener progress stream
+      await bridge.sendFiles([srcFile.path], [selfPeer], pin: '9876');
       // Allow NativePort listener event to drain on the isolate event loop
       await Future<void>.delayed(const Duration(milliseconds: 50));
 
@@ -56,6 +63,10 @@ void main() {
       expect(await received.readAsString(), 'MeshSend Dart FFI end-to-end payload');
       expect(progressEvents, isNotEmpty);
       expect(progressEvents.last.fraction, 1.0);
+
+      // 4. Verify receiver file-receive events reported completion with saved path
+      final fileEvents = bridge.pollFileEvents();
+      expect(fileEvents.any((e) => e.status == 'completed' && e.savedPaths.contains(received.path)), isTrue);
     } finally {
       await sub.cancel();
       bridge.dispose();

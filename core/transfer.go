@@ -64,6 +64,18 @@ type Progress struct {
 	TotalChunks int          `json:"total_chunks"`
 }
 
+// FileReceiveEvent reports incoming file transfer status and completed paths.
+type FileReceiveEvent struct {
+	SessionID   string   `json:"session_id"`
+	Sender      string   `json:"sender"`
+	Status      string   `json:"status"` // "receiving" or "completed"
+	FileNames   []string `json:"file_names"`
+	SavedPaths  []string `json:"saved_paths,omitempty"`
+	ChunksDone  int      `json:"chunks_done"`
+	TotalChunks int      `json:"total_chunks"`
+	TotalBytes  int64    `json:"total_bytes"`
+}
+
 // OfferHandler decides whether to accept an incoming transfer offer.
 type OfferHandler func(OfferRequest) (bool, string)
 
@@ -79,15 +91,16 @@ type rxSession struct {
 
 // Server is the MeshSend HTTP/1.1 + ephemeral TLS chunk receiver/relay server.
 type Server struct {
-	cfg      *Config
-	onOffer  OfferHandler
-	onText   func(senderName, text string)
-	httpSrv  *http.Server
-	ln       net.Listener
-	tcSrv    io.Closer
-	certFP   string
-	mu       sync.Mutex
-	sessions map[string]*rxSession
+	cfg         *Config
+	onOffer     OfferHandler
+	onText      func(senderName, text string)
+	onFileEvent func(FileReceiveEvent)
+	httpSrv     *http.Server
+	ln          net.Listener
+	tcSrv       io.Closer
+	certFP      string
+	mu          sync.Mutex
+	sessions    map[string]*rxSession
 }
 
 // SetTextHandler registers a callback invoked when an accepted text offer arrives.
@@ -95,6 +108,22 @@ func (s *Server) SetTextHandler(fn func(senderName, text string)) {
 	s.mu.Lock()
 	s.onText = fn
 	s.mu.Unlock()
+}
+
+// SetFileEventHandler registers a callback invoked on incoming file receive progress/completion.
+func (s *Server) SetFileEventHandler(fn func(FileReceiveEvent)) {
+	s.mu.Lock()
+	s.onFileEvent = fn
+	s.mu.Unlock()
+}
+
+func (s *Server) emitFileEvent(ev FileReceiveEvent) {
+	s.mu.Lock()
+	cb := s.onFileEvent
+	s.mu.Unlock()
+	if cb != nil {
+		cb(ev)
+	}
 }
 
 // NewServer creates a Server bound to cfg.
@@ -181,6 +210,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		"display_name": s.cfg.DisplayName,
 		"wired":        s.cfg.Wired,
 		"tailcat_addr": s.cfg.TailcatAddr,
+		"pin_required": s.cfg.PIN != "",
 	})
 }
 
@@ -240,6 +270,8 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 		have = append(have, idx)
 	}
 	sess.mu.Unlock()
+
+	s.emitFileEvent(buildFileReceiveEvent(req, "receiving", len(have), nil))
 
 	writeJSON(w, http.StatusOK, OfferResponse{Accepted: true, HaveChunks: have})
 }
@@ -440,31 +472,62 @@ func (s *Server) handleRelay(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) storeChunk(sess *rxSession, idx int, data []byte) error {
 	sess.mu.Lock()
-	defer sess.mu.Unlock()
-
 	chunkPath := filepath.Join(sess.stagingDir, fmt.Sprintf("chunk-%d", idx))
 	tmp := chunkPath + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		sess.mu.Unlock()
 		return err
 	}
 	if err := os.Rename(tmp, chunkPath); err != nil {
+		sess.mu.Unlock()
 		return err
 	}
 	sess.have[idx] = true
+	chunksDone := len(sess.have)
+	offer := sess.offer
 
-	if !sess.assembled && len(sess.have) == sess.offer.TotalChunks {
+	var completedPaths []string
+	if !sess.assembled && chunksDone == sess.offer.TotalChunks {
 		paths, err := s.assembleSessionLocked(sess)
 		if err != nil {
+			sess.mu.Unlock()
 			return err
 		}
 		sess.assembled = true
 		sess.finalPaths = paths
+		completedPaths = append([]string(nil), paths...)
 		// Keep staging chunks for ModeStripeAndSwap so siblings can finish pulling.
 		if sess.offer.Mode != ModeStripeAndSwap {
 			_ = os.RemoveAll(sess.stagingDir)
 		}
 	}
+	sess.mu.Unlock()
+
+	if len(completedPaths) > 0 {
+		s.emitFileEvent(buildFileReceiveEvent(offer, "completed", chunksDone, completedPaths))
+	} else {
+		s.emitFileEvent(buildFileReceiveEvent(offer, "receiving", chunksDone, nil))
+	}
 	return nil
+}
+
+func buildFileReceiveEvent(offer OfferRequest, status string, chunksDone int, savedPaths []string) FileReceiveEvent {
+	names := make([]string, 0, len(offer.Files))
+	var totalBytes int64
+	for _, f := range offer.Files {
+		names = append(names, f.Name)
+		totalBytes += f.Size
+	}
+	return FileReceiveEvent{
+		SessionID:   offer.SessionID,
+		Sender:      offer.SenderName,
+		Status:      status,
+		FileNames:   names,
+		SavedPaths:  savedPaths,
+		ChunksDone:  chunksDone,
+		TotalChunks: offer.TotalChunks,
+		TotalBytes:  totalBytes,
+	}
 }
 
 func (s *Server) assembleSessionLocked(sess *rxSession) ([]string, error) {

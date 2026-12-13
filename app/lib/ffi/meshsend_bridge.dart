@@ -13,6 +13,7 @@ class NodeInfo {
   final String deviceId;
   final String displayName;
   final String outputDir;
+  final String pin;
   final String certFp;
   final String tailcatUri;
 
@@ -21,6 +22,7 @@ class NodeInfo {
     required this.deviceId,
     required this.displayName,
     required this.outputDir,
+    required this.pin,
     required this.certFp,
     required this.tailcatUri,
   });
@@ -30,17 +32,55 @@ class NodeInfo {
         deviceId: (j['device_id'] ?? '') as String,
         displayName: (j['display_name'] ?? '') as String,
         outputDir: (j['output_dir'] ?? '') as String,
+        pin: (j['pin'] ?? '') as String,
         certFp: (j['cert_fp'] ?? '') as String,
         tailcatUri: (j['tailcat_uri'] ?? '') as String,
       );
 
-  NodeInfo copyWith({String? outputDir}) => NodeInfo(
+  NodeInfo copyWith({String? outputDir, String? pin}) => NodeInfo(
         addr: addr,
         deviceId: deviceId,
         displayName: displayName,
         outputDir: outputDir ?? this.outputDir,
+        pin: pin ?? this.pin,
         certFp: certFp,
         tailcatUri: tailcatUri,
+      );
+}
+
+class FileReceiveEvent {
+  final String sessionId;
+  final String sender;
+  final String status; // "receiving" or "completed"
+  final List<String> fileNames;
+  final List<String> savedPaths;
+  final int chunksDone;
+  final int totalChunks;
+  final int totalBytes;
+
+  const FileReceiveEvent({
+    required this.sessionId,
+    required this.sender,
+    required this.status,
+    required this.fileNames,
+    required this.savedPaths,
+    required this.chunksDone,
+    required this.totalChunks,
+    required this.totalBytes,
+  });
+
+  double get fraction =>
+      totalChunks > 0 ? (chunksDone / totalChunks).clamp(0.0, 1.0) : 0.0;
+
+  factory FileReceiveEvent.fromJson(Map<String, dynamic> j) => FileReceiveEvent(
+        sessionId: (j['session_id'] ?? '') as String,
+        sender: (j['sender'] ?? 'Unknown') as String,
+        status: (j['status'] ?? 'receiving') as String,
+        fileNames: ((j['file_names'] ?? const []) as List).cast<String>(),
+        savedPaths: ((j['saved_paths'] ?? const []) as List).cast<String>(),
+        chunksDone: (j['chunks_done'] ?? 0) as int,
+        totalChunks: (j['total_chunks'] ?? 0) as int,
+        totalBytes: (j['total_bytes'] ?? 0) as int,
       );
 }
 
@@ -252,6 +292,20 @@ class MeshSendBridge {
     }
   }
 
+  String setPin(String pin) {
+    final pinPtr = pin.toNativeUtf8().cast<ffi.Char>();
+    try {
+      final resPtr = _bindings.meshsend_set_pin(pinPtr);
+      final map = _decodeAndFree(resPtr);
+      if (map['ok'] != true) {
+        throw StateError((map['error'] ?? 'failed to set PIN') as String);
+      }
+      return (map['pin'] ?? '') as String;
+    } finally {
+      calloc.free(pinPtr);
+    }
+  }
+
   List<ReceivedTextMessage> pollReceivedText() {
     final resPtr = _bindings.meshsend_poll_received_text();
     final raw = resPtr.cast<Utf8>().toDartString();
@@ -259,6 +313,16 @@ class MeshSendBridge {
     final decoded = jsonDecode(raw) as List<dynamic>;
     return decoded
         .map((e) => ReceivedTextMessage.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  List<FileReceiveEvent> pollFileEvents() {
+    final resPtr = _bindings.meshsend_poll_file_events();
+    final raw = resPtr.cast<Utf8>().toDartString();
+    _bindings.meshsend_free_string(resPtr);
+    final decoded = jsonDecode(raw) as List<dynamic>;
+    return decoded
+        .map((e) => FileReceiveEvent.fromJson(e as Map<String, dynamic>))
         .toList();
   }
 
