@@ -214,7 +214,7 @@ func (r *PeerRegistry) Find(query string) (Peer, bool) {
 
 const (
 	mdnsMulticastAddr = "224.0.0.251:5353"
-	lanBeaconPort     = DefaultPort // UDP broadcast fallback on 53317 (avoids OS port 5353 conflicts)
+	lanBeaconPort     = DefaultPort // UDP broadcast fallback on 53417 (avoids OS port 5353 & LocalSend 53317)
 	mdnsServiceName   = "_meshsend._tcp.local"
 )
 

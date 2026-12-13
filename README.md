@@ -9,11 +9,11 @@
 ## Install
 
 ### Windows (Zero Dependencies)
-1. Download **`MeshSend-Setup-0.1.3-x64.exe`** from [GitHub Releases](https://github.com/shag3doo/MeshSend/releases).
+1. Download **`MeshSend-Setup-0.1.4-x64.exe`** from [GitHub Releases](https://github.com/shag3doo/MeshSend/releases).
 2. Double-click to install the native Flutter GUI (`meshsend_app.exe`), `libmeshsend.dll`, and CLI (`meshsend.exe`), with optional Explorer right-click **"Send with MeshSend"** and `PATH` integration.
 
 ### macOS (Zero Dependencies)
-1. Download **`MeshSend-0.1.3-macOS-arm64.dmg`** from [GitHub Releases](https://github.com/shag3doo/MeshSend/releases).
+1. Download **`MeshSend-0.1.4-macOS-arm64.dmg`** from [GitHub Releases](https://github.com/shag3doo/MeshSend/releases).
 2. Open the `.dmg` and drag **MeshSend.app** into **Applications**.
 *(Or build from source: `make build` for CLI / `make run-macos` for GUI.)*
 
@@ -114,7 +114,7 @@ Discovered devices are deduplicated by persistent `device_id` (UUID) and ranked 
 
 # Send text or piped stdin
 ./bin/meshsend send --to "MacBook-Air" --text "hello from MeshSend"
-echo "piped snippet" | ./bin/meshsend send --to 127.0.0.1:53317 --stdin
+echo "piped snippet" | ./bin/meshsend send --to 127.0.0.1:53417 --stdin
 
 # Send over Tailcat (zero Tailscale account required)
 ./bin/meshsend send --to "meshsend://tc..." ./SPEC.md

@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	DefaultPort      = 53317
+	DefaultPort      = 53417 // Dedicated MeshSend port (avoids LocalSend on 53317)
 	DefaultChunkSize = 2 * 1024 * 1024 // 2 MB
 )
 
@@ -69,7 +69,7 @@ func LoadConfig(path string) (*Config, error) {
 		cfg.DisplayName = defaultHostname()
 		changed = true
 	}
-	if cfg.ListenPort <= 0 {
+	if cfg.ListenPort <= 0 || cfg.ListenPort == 53317 {
 		cfg.ListenPort = DefaultPort
 		changed = true
 	}

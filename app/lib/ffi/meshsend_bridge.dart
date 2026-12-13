@@ -129,7 +129,7 @@ class MeshPeer {
     );
   }
 
-  factory MeshPeer.fromManualAddress(String raw, {int defaultPort = 53317}) {
+  factory MeshPeer.fromManualAddress(String raw, {int defaultPort = 53417}) {
     final trimmed = raw.trim();
     if (trimmed.startsWith('meshsend://tc') || trimmed.startsWith('tc')) {
       return MeshPeer.fromTailcatUri(trimmed);
