@@ -1,0 +1,23 @@
+services:
+  derper:
+    build: .
+    container_name: meshsend-derper
+    restart: unless-stopped
+    ports:
+      - "443:443/tcp"
+      - "80:80/tcp"
+      - "3478:3478/udp"
+    volumes:
+      - derper-certs:/var/lib/derper/certs
+    command:
+      - "-hostname=${DERP_HOSTNAME:?Set DERP_HOSTNAME in .env}"
+      - "-a=:443"
+      - "-http-port=80"
+      - "-stun=true"
+      - "-stun-port=3478"
+      - "-certmode=letsencrypt"
+      - "-certdir=/var/lib/derper/certs"
+      - "-verify-clients=false"
+
+volumes:
+  derper-certs:

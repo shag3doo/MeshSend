@@ -1,0 +1,57 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:meshsend_app/ffi/meshsend_bridge.dart';
+
+void main() {
+  test('Dart FFI bridge starts libmeshsend, sends text, and streams file progress', () async {
+    // Pick an unused local TCP port so this test never collides with a running meshsend serve.
+    final probe = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final port = probe.port;
+    await probe.close();
+
+    final tmpDir = await Directory.systemTemp.createTemp('meshsend_ffi_test_');
+    final cfgPath = '${tmpDir.path}/config.json';
+    await File(cfgPath).writeAsString(
+      '{"device_id":"ffi-test-node","display_name":"FFI-Node","listen_port":$port,"output_dir":"${tmpDir.path}/out","auto_accept":true}',
+    );
+    final srcFile = File('${tmpDir.path}/hello.txt');
+    await srcFile.writeAsString('MeshSend Dart FFI end-to-end payload');
+
+    final bridge = MeshSendBridge();
+    final progressEvents = <TransferProgress>[];
+    final sub = bridge.progressStream.listen(progressEvents.add);
+    try {
+      final info = bridge.start(configPath: cfgPath, enableTailcat: false);
+      expect(info.deviceId, 'ffi-test-node');
+      expect(info.certFp, isNotEmpty);
+
+      final peers = bridge.listPeers();
+      expect(peers, isA<List<MeshPeer>>());
+
+      final selfPeer = MeshPeer(
+        deviceId: info.deviceId,
+        displayName: info.displayName,
+        endpoints: [PeerEndpoint(kind: 'LAN', addr: '127.0.0.1:$port')],
+      );
+
+      // 1. Send text over Isolate.run + FFI
+      await bridge.sendText('hello over dart ffi', [selfPeer]);
+
+      // 2. Send file over Isolate.run + NativeCallable.listener progress stream
+      await bridge.sendFiles([srcFile.path], [selfPeer]);
+      // Allow NativePort listener event to drain on the isolate event loop
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      final received = File('${tmpDir.path}/out/hello.txt');
+      expect(await received.exists(), isTrue);
+      expect(await received.readAsString(), 'MeshSend Dart FFI end-to-end payload');
+      expect(progressEvents, isNotEmpty);
+      expect(progressEvents.last.fraction, 1.0);
+    } finally {
+      await sub.cancel();
+      bridge.dispose();
+      await tmpDir.delete(recursive: true);
+    }
+  });
+}

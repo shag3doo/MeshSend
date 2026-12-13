@@ -1,0 +1,587 @@
+package core
+
+import (
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// RouteKind identifies how a peer can be reached, ordered by dial priority.
+type RouteKind string
+
+const (
+	RouteLAN        RouteKind = "LAN"
+	RouteTailnet    RouteKind = "Tailnet"
+	RouteTailcatP2P RouteKind = "Tailcat P2P"
+	RouteDERP       RouteKind = "DERP"
+)
+
+// Priority returns lower numbers for higher-priority routes:
+// LAN Direct TCP (1) -> Tailnet IP (2) -> Tailcat P2P UDP (3) -> DERP Relay (4).
+func (r RouteKind) Priority() int {
+	switch r {
+	case RouteLAN:
+		return 1
+	case RouteTailnet:
+		return 2
+	case RouteTailcatP2P:
+		return 3
+	case RouteDERP:
+		return 4
+	default:
+		return 99
+	}
+}
+
+// Endpoint is a concrete reachable route to a peer.
+type Endpoint struct {
+	Kind  RouteKind `json:"kind"`
+	Addr  string    `json:"addr"`
+	Wired bool      `json:"wired,omitempty"`
+}
+
+// Peer represents a deduplicated MeshSend device across all discovery tiers.
+type Peer struct {
+	DeviceID    string     `json:"device_id"`
+	DisplayName string     `json:"display_name"`
+	Wired       bool       `json:"wired,omitempty"`
+	TailcatAddr string     `json:"tailcat_addr,omitempty"`
+	Endpoints   []Endpoint `json:"endpoints"`
+	LastSeen    time.Time  `json:"last_seen"`
+}
+
+// EndpointsByPriority returns a copy of the peer's endpoints sorted by route priority.
+func (p Peer) EndpointsByPriority() []Endpoint {
+	out := make([]Endpoint, len(p.Endpoints))
+	copy(out, p.Endpoints)
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].Kind.Priority() < out[j].Kind.Priority()
+	})
+	return out
+}
+
+// BestEndpoint returns the highest-priority endpoint for this peer.
+func (p Peer) BestEndpoint() (Endpoint, bool) {
+	eps := p.EndpointsByPriority()
+	if len(eps) == 0 {
+		return Endpoint{}, false
+	}
+	return eps[0], true
+}
+
+// PeerRegistry deduplicates discovered peers by DeviceID and merges their routes.
+type PeerRegistry struct {
+	mu    sync.RWMutex
+	peers map[string]*Peer
+}
+
+func NewPeerRegistry() *PeerRegistry {
+	return &PeerRegistry{peers: make(map[string]*Peer)}
+}
+
+// Upsert merges a discovered peer into the registry by DeviceID.
+func (r *PeerRegistry) Upsert(p Peer) {
+	if p.DeviceID == "" {
+		return
+	}
+	if p.LastSeen.IsZero() {
+		p.LastSeen = time.Now()
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	existing, ok := r.peers[p.DeviceID]
+	if !ok {
+		cp := p
+		cp.Endpoints = append([]Endpoint(nil), p.Endpoints...)
+		r.peers[p.DeviceID] = &cp
+		return
+	}
+	if p.DisplayName != "" {
+		existing.DisplayName = p.DisplayName
+	}
+	if p.Wired {
+		existing.Wired = true
+	}
+	if p.TailcatAddr != "" {
+		existing.TailcatAddr = p.TailcatAddr
+	}
+	if p.LastSeen.After(existing.LastSeen) {
+		existing.LastSeen = p.LastSeen
+	}
+	for _, ep := range p.Endpoints {
+		if ep.Addr == "" {
+			continue
+		}
+		replaced := false
+		for i, cur := range existing.Endpoints {
+			if cur.Kind == ep.Kind && cur.Addr == ep.Addr {
+				existing.Endpoints[i] = ep
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			existing.Endpoints = append(existing.Endpoints, ep)
+		}
+	}
+}
+
+// List returns all peers sorted by best route priority, then display name.
+func (r *PeerRegistry) List() []Peer {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]Peer, 0, len(r.peers))
+	for _, p := range r.peers {
+		cp := *p
+		cp.Endpoints = p.EndpointsByPriority()
+		out = append(out, cp)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		ei, _ := out[i].BestEndpoint()
+		ej, _ := out[j].BestEndpoint()
+		if ei.Kind.Priority() != ej.Kind.Priority() {
+			return ei.Kind.Priority() < ej.Kind.Priority()
+		}
+		return out[i].DisplayName < out[j].DisplayName
+	})
+	return out
+}
+
+// Find resolves a peer by DeviceID, DisplayName (case-insensitive), or raw endpoint address.
+func (r *PeerRegistry) Find(query string) (Peer, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if p, ok := r.peers[query]; ok {
+		cp := *p
+		cp.Endpoints = p.EndpointsByPriority()
+		return cp, true
+	}
+	q := strings.ToLower(strings.TrimSpace(query))
+	for _, p := range r.peers {
+		if strings.ToLower(p.DisplayName) == q {
+			cp := *p
+			cp.Endpoints = p.EndpointsByPriority()
+			return cp, true
+		}
+		for _, ep := range p.Endpoints {
+			if strings.EqualFold(ep.Addr, query) {
+				cp := *p
+				cp.Endpoints = p.EndpointsByPriority()
+				return cp, true
+			}
+		}
+	}
+	return Peer{}, false
+}
+
+// --- Tier 1: mDNS LAN Discovery (_meshsend._tcp.local) ---
+
+const (
+	mdnsMulticastAddr = "224.0.0.251:5353"
+	mdnsServiceName   = "_meshsend._tcp.local"
+)
+
+// EncodeMDNSAnnouncement builds a minimal RFC 6762 mDNS DNS-SD response packet
+// carrying TXT metadata (id, name, port, wired, tc) for _meshsend._tcp.local.
+// ponytail: minimal TXT-only mDNS packet (no SRV/A/compression); sufficient for MeshSend-to-MeshSend
+// LAN discovery and zero-dependency builds; upgrade to full DNS-SD (e.g. grandcat/zeroconf) if needed
+// for third-party Bonjour browsers.
+func EncodeMDNSAnnouncement(cfg *Config) []byte {
+	kvs := []string{
+		"id=" + cfg.DeviceID,
+		"name=" + cfg.DisplayName,
+		"port=" + strconv.Itoa(cfg.ListenPort),
+	}
+	if cfg.Wired {
+		kvs = append(kvs, "wired=1")
+	} else {
+		kvs = append(kvs, "wired=0")
+	}
+	if cfg.TailcatAddr != "" {
+		kvs = append(kvs, "tc="+cfg.TailcatAddr)
+	}
+
+	var rdata []byte
+	for _, kv := range kvs {
+		if len(kv) > 255 {
+			kv = kv[:255]
+		}
+		rdata = append(rdata, byte(len(kv)))
+		rdata = append(rdata, kv...)
+	}
+
+	var pkt []byte
+	// DNS header: ID=0, Flags=0x8400 (response + authoritative), QD=0, AN=1, NS=0, AR=0
+	pkt = append(pkt, 0, 0, 0x84, 0x00, 0, 0, 0, 1, 0, 0, 0, 0)
+	pkt = appendDNSName(pkt, mdnsServiceName)
+	// Type TXT (16), Class IN | cache-flush (0x8001), TTL=120s, RDLength
+	pkt = binary.BigEndian.AppendUint16(pkt, 16)
+	pkt = binary.BigEndian.AppendUint16(pkt, 0x8001)
+	pkt = binary.BigEndian.AppendUint32(pkt, 120)
+	pkt = binary.BigEndian.AppendUint16(pkt, uint16(len(rdata)))
+	pkt = append(pkt, rdata...)
+	return pkt
+}
+
+// DecodeMDNSAnnouncement parses a MeshSend mDNS TXT packet and attaches the sender's LAN IP.
+func DecodeMDNSAnnouncement(pkt []byte, senderIP net.IP) (*Peer, error) {
+	if len(pkt) < 12 {
+		return nil, errors.New("short mDNS packet")
+	}
+	anCount := int(binary.BigEndian.Uint16(pkt[6:8]))
+	if anCount == 0 {
+		return nil, errors.New("no answer records")
+	}
+	// Skip questions if any
+	qdCount := int(binary.BigEndian.Uint16(pkt[4:6]))
+	off := 12
+	for i := 0; i < qdCount; i++ {
+		_, next, err := readDNSName(pkt, off)
+		if err != nil || next+4 > len(pkt) {
+			return nil, errors.New("malformed question")
+		}
+		off = next + 4
+	}
+
+	for i := 0; i < anCount; i++ {
+		name, next, err := readDNSName(pkt, off)
+		if err != nil || next+10 > len(pkt) {
+			return nil, errors.New("malformed answer")
+		}
+		rrType := binary.BigEndian.Uint16(pkt[next : next+2])
+		rdLen := int(binary.BigEndian.Uint16(pkt[next+8 : next+10]))
+		rdStart := next + 10
+		if rdStart+rdLen > len(pkt) {
+			return nil, errors.New("truncated rdata")
+		}
+		off = rdStart + rdLen
+
+		if rrType != 16 || !strings.EqualFold(name, mdnsServiceName) {
+			continue
+		}
+		fields := parseTXTRecord(pkt[rdStart : rdStart+rdLen])
+		id := fields["id"]
+		if id == "" {
+			continue
+		}
+		port, _ := strconv.Atoi(fields["port"])
+		if port <= 0 {
+			port = DefaultPort
+		}
+		wired := fields["wired"] == "1"
+		peer := &Peer{
+			DeviceID:    id,
+			DisplayName: fields["name"],
+			Wired:       wired,
+			TailcatAddr: fields["tc"],
+			LastSeen:    time.Now(),
+		}
+		if senderIP != nil {
+			peer.Endpoints = append(peer.Endpoints, Endpoint{
+				Kind:  RouteLAN,
+				Addr:  net.JoinHostPort(senderIP.String(), strconv.Itoa(port)),
+				Wired: wired,
+			})
+		}
+		if peer.TailcatAddr != "" {
+			peer.Endpoints = append(peer.Endpoints, Endpoint{
+				Kind: RouteTailcatP2P,
+				Addr: peer.TailcatAddr,
+			})
+		}
+		return peer, nil
+	}
+	return nil, errors.New("no meshsend TXT record found")
+}
+
+// EncodeMDNSQuery builds a minimal RFC 6762 mDNS query for _meshsend._tcp.local TXT.
+func EncodeMDNSQuery() []byte {
+	// DNS header: ID=0, Flags=0 (standard query), QD=1, AN=0, NS=0, AR=0
+	pkt := []byte{0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0}
+	pkt = appendDNSName(pkt, mdnsServiceName)
+	// QTYPE=TXT (16), QCLASS=IN (1)
+	pkt = binary.BigEndian.AppendUint16(pkt, 16)
+	pkt = binary.BigEndian.AppendUint16(pkt, 1)
+	return pkt
+}
+
+// IsMDNSQuery reports whether pkt is an mDNS query for _meshsend._tcp.local.
+func IsMDNSQuery(pkt []byte) bool {
+	if len(pkt) < 12 || pkt[2]&0x80 != 0 {
+		return false
+	}
+	qdCount := int(binary.BigEndian.Uint16(pkt[4:6]))
+	off := 12
+	for i := 0; i < qdCount; i++ {
+		name, next, err := readDNSName(pkt, off)
+		if err != nil || next+4 > len(pkt) {
+			return false
+		}
+		if strings.EqualFold(name, mdnsServiceName) {
+			return true
+		}
+		off = next + 4
+	}
+	return false
+}
+
+// StartMDNS starts background LAN mDNS broadcasting, query-answering, and browsing until ctx is cancelled.
+func StartMDNS(ctx context.Context, cfg *Config, reg *PeerRegistry) error {
+	return runMDNS(ctx, cfg, reg, true)
+}
+
+// BrowseMDNS sends an immediate mDNS query and collects responses into reg until ctx is cancelled,
+// without advertising the local node.
+func BrowseMDNS(ctx context.Context, cfg *Config, reg *PeerRegistry) error {
+	return runMDNS(ctx, cfg, reg, false)
+}
+
+func runMDNS(ctx context.Context, cfg *Config, reg *PeerRegistry, announce bool) error {
+	gaddr, err := net.ResolveUDPAddr("udp4", mdnsMulticastAddr)
+	if err != nil {
+		return err
+	}
+	conn, err := net.ListenMulticastUDP("udp4", nil, gaddr)
+	if err != nil {
+		return fmt.Errorf("mdns listen: %w", err)
+	}
+	_ = conn.SetReadBuffer(65536)
+
+	sendConn, _ := net.DialUDP("udp4", nil, gaddr)
+	var annPkt []byte
+	if announce {
+		annPkt = EncodeMDNSAnnouncement(cfg)
+	}
+
+	// Listener loop
+	go func() {
+		defer conn.Close()
+		buf := make([]byte, 4096)
+		for {
+			_ = conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+			n, src, err := conn.ReadFromUDP(buf)
+			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				continue
+			}
+			pkt := buf[:n]
+			if announce && sendConn != nil && IsMDNSQuery(pkt) {
+				_, _ = sendConn.Write(annPkt)
+				continue
+			}
+			peer, err := DecodeMDNSAnnouncement(pkt, src.IP)
+			if err != nil || peer.DeviceID == cfg.DeviceID {
+				continue
+			}
+			reg.Upsert(*peer)
+		}
+	}()
+
+	// Announcer / initial query loop
+	go func() {
+		if sendConn == nil {
+			return
+		}
+		defer sendConn.Close()
+		if announce {
+			_, _ = sendConn.Write(annPkt)
+			ticker := time.NewTicker(5 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					_, _ = sendConn.Write(annPkt)
+				}
+			}
+		} else {
+			q := EncodeMDNSQuery()
+			_, _ = sendConn.Write(q)
+			<-ctx.Done()
+		}
+	}()
+	return nil
+}
+
+func appendDNSName(dst []byte, name string) []byte {
+	for _, label := range strings.Split(strings.TrimSuffix(name, "."), ".") {
+		dst = append(dst, byte(len(label)))
+		dst = append(dst, label...)
+	}
+	return append(dst, 0)
+}
+
+func readDNSName(pkt []byte, off int) (string, int, error) {
+	var parts []string
+	for off < len(pkt) {
+		n := int(pkt[off])
+		if n == 0 {
+			return strings.Join(parts, "."), off + 1, nil
+		}
+		if n&0xc0 == 0xc0 { // pointer not supported in minimal parser
+			return "", 0, errors.New("compressed DNS name unsupported")
+		}
+		off++
+		if off+n > len(pkt) {
+			return "", 0, errors.New("truncated label")
+		}
+		parts = append(parts, string(pkt[off:off+n]))
+		off += n
+	}
+	return "", 0, errors.New("unterminated DNS name")
+}
+
+func parseTXTRecord(b []byte) map[string]string {
+	out := make(map[string]string)
+	for i := 0; i < len(b); {
+		n := int(b[i])
+		i++
+		if i+n > len(b) {
+			break
+		}
+		entry := string(b[i : i+n])
+		i += n
+		if k, v, ok := strings.Cut(entry, "="); ok {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// --- Tier 2: Tailnet LocalAPI Discovery ---
+
+type tailscaleStatus struct {
+	Peer map[string]struct {
+		ID           string   `json:"ID"`
+		HostName     string   `json:"HostName"`
+		DNSName      string   `json:"DNSName"`
+		TailscaleIPs []string `json:"TailscaleIPs"`
+		Online       bool     `json:"Online"`
+	} `json:"Peer"`
+}
+
+// DiscoverTailnet queries the local tailscaled Unix socket or localhost:41642
+// (GET /localapi/v0/status) with zero API keys and returns online tailnet peers.
+func DiscoverTailnet(ctx context.Context, socketPath string, defaultPort int) ([]Peer, error) {
+	if defaultPort <= 0 {
+		defaultPort = DefaultPort
+	}
+	candidates := []string{}
+	if socketPath != "" {
+		candidates = append(candidates, socketPath)
+	}
+	candidates = append(candidates,
+		"/var/run/tailscale/tailscaled.sock",
+		"http://127.0.0.1:41642",
+	)
+
+	var lastErr error
+	for _, target := range candidates {
+		peers, err := queryLocalAPI(ctx, target, defaultPort)
+		if err == nil {
+			return peers, nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
+}
+
+func queryLocalAPI(ctx context.Context, target string, defaultPort int) ([]Peer, error) {
+	var client *http.Client
+	url := "http://local-tailscaled.sock/localapi/v0/status"
+	if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {
+		client = &http.Client{Timeout: 2 * time.Second}
+		url = strings.TrimRight(target, "/") + "/localapi/v0/status"
+	} else {
+		tr := &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, "unix", target)
+			},
+		}
+		client = &http.Client{Transport: tr, Timeout: 2 * time.Second}
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("localapi status %d", resp.StatusCode)
+	}
+	var st tailscaleStatus
+	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	var peers []Peer
+	for _, tp := range st.Peer {
+		if !tp.Online || len(tp.TailscaleIPs) == 0 {
+			continue
+		}
+		ip := firstIPv4(tp.TailscaleIPs)
+		if ip == "" {
+			ip = tp.TailscaleIPs[0]
+		}
+		name := tp.HostName
+		if name == "" {
+			name = strings.TrimSuffix(tp.DNSName, ".")
+		}
+		peers = append(peers, Peer{
+			DeviceID:    "tailnet-" + tp.ID,
+			DisplayName: name,
+			Endpoints: []Endpoint{{
+				Kind: RouteTailnet,
+				Addr: net.JoinHostPort(ip, strconv.Itoa(defaultPort)),
+			}},
+			LastSeen: now,
+		})
+	}
+	return peers, nil
+}
+
+func firstIPv4(ips []string) string {
+	for _, s := range ips {
+		if ip := net.ParseIP(s); ip != nil && ip.To4() != nil {
+			return s
+		}
+	}
+	return ""
+}
+
+// --- Tier 3: Tailcat URI Helpers ---
+
+// ParseTailcatURI parses "meshsend://tc..." QR URIs or raw "tc..." addresses.
+// ponytail: Tailcat wire dialing (tsnet/tailcat pipe + --derpmap-url + --allow) is wired
+// through a pluggable transport once Go modules are fetched.
+func ParseTailcatURI(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimPrefix(s, "meshsend://")
+	if strings.HasPrefix(s, "tc") && len(s) > 2 {
+		return s, true
+	}
+	return "", false
+}
+
+// FormatTailcatURI formats a tc... address as a scannable meshsend:// URI.
+func FormatTailcatURI(tcAddr string) string {
+	return "meshsend://" + strings.TrimPrefix(strings.TrimSpace(tcAddr), "meshsend://")
+}

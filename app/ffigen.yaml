@@ -1,0 +1,16 @@
+name: MeshSendBindings
+description: Auto-generated Dart FFI bindings for libmeshsend (Go cgo C-ABI).
+output: lib/ffi/meshsend_bindings.g.dart
+headers:
+  entry-points:
+    - ../bin/libmeshsend.h
+  include-directives:
+    - ../bin/libmeshsend.h
+functions:
+  include:
+    - meshsend_.*
+typedefs:
+  include:
+    - meshsend_progress_cb
+preamble: |
+  // ignore_for_file: camel_case_types, non_constant_identifier_names, unused_field

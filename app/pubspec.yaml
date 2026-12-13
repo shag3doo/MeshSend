@@ -1,0 +1,23 @@
+name: meshsend_app
+description: MeshSend cross-platform Flutter client powered by libmeshsend over Dart FFI.
+publish_to: none
+version: 0.1.0+1
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  ffi: ^2.1.3
+  file_picker: ^8.1.4
+  qr_flutter: ^4.1.0
+  mobile_scanner: ^6.0.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  ffigen: ^23.0.0
+
+flutter:
+  uses-material-design: true

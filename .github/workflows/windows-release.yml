@@ -1,0 +1,67 @@
+name: Build Windows Installer
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - name: Build Go CLI and libmeshsend.dll
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\windows | Out-Null
+          $env:CGO_ENABLED = "0"
+          go build -trimpath -ldflags="-s -w" -o dist\meshsend-windows-amd64.exe .\cmd\meshsend
+          $env:CGO_ENABLED = "1"
+          go build -buildmode=c-shared -o dist\windows\libmeshsend.dll .\cabi
+
+      - name: Build Flutter Windows GUI
+        shell: pwsh
+        working-directory: app
+        run: |
+          flutter create . --platforms=windows
+          flutter pub get
+          flutter build windows --release
+
+      - name: Compile Inno Setup Installer (.exe)
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { $iscc = "iscc" }
+          & $iscc deploy\windows\meshsend.iss
+
+      - name: Upload MeshSend-Setup.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MeshSend-Windows-x64
+          path: |
+            dist\MeshSend-Setup-*.exe
+            dist\meshsend-windows-amd64.exe
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/MeshSend-Setup-*.exe
+            dist/meshsend-windows-amd64.exe
