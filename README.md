@@ -1,6 +1,30 @@
 # MeshSend
 
-MeshSend is a cross-platform, account-optional file and text sharing tool that unifies **LAN mDNS speed**, **Tailscale tailnet convenience**, and **Tailcat's zero-account P2P NAT traversal** into a single Go native core (`libmeshsend`), a cross-platform CLI (`meshsend`), and a Flutter FFI client (`app/`).
+**Cross-platform, account-optional file and text sharing** that unifies **LAN mDNS speed**, **Tailscale tailnet convenience**, and **Tailcat's zero-account P2P NAT traversal** — with automatic smart multi-send routing (`Direct`, `LAN Hub Relay`, and `Stripe-and-Swap`).
+
+- **Repository**: https://github.com/shag3doo/MeshSend
+- **Downloads (Windows Installer & Binaries)**: https://github.com/shag3doo/MeshSend/releases
+
+## Install
+
+### Windows (Zero Dependencies)
+1. Download **`MeshSend-Setup-0.1.0-x64.exe`** from [GitHub Releases](https://github.com/shag3doo/MeshSend/releases).
+2. Double-click to install the native Flutter GUI (`meshsend_app.exe`), `libmeshsend.dll`, and CLI (`meshsend.exe`), with optional Explorer right-click **"Send with MeshSend"** and `PATH` integration.
+
+### macOS (Build from Source)
+```bash
+git clone https://github.com/shag3doo/MeshSend.git
+cd MeshSend
+make build      # CLI binary -> bin/meshsend
+make run-macos  # Native Flutter macOS GUI
+```
+
+### Linux (Build from Source)
+```bash
+git clone https://github.com/shag3doo/MeshSend.git
+cd MeshSend
+make build      # CLI binary -> bin/meshsend
+```
 
 ---
 
