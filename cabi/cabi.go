@@ -144,6 +144,7 @@ func meshsend_start(configPath *C.char, enableTailcat C.int) *C.char {
 		"device_id":    cfg.DeviceID,
 		"display_name": cfg.DisplayName,
 		"output_dir":   cfg.OutputDir,
+		"pin":          cfg.PIN,
 		"cert_fp":      srv.CertFingerprint(),
 		"tailcat_uri":  tailcatURIOrEmpty(cfg.TailcatAddr),
 	})

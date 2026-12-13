@@ -13,7 +13,7 @@ void main() {
     final tmpDir = await Directory.systemTemp.createTemp('meshsend_ffi_test_');
     final cfgPath = '${tmpDir.path}/config.json';
     await File(cfgPath).writeAsString(
-      '{"device_id":"ffi-test-node","display_name":"FFI-Node","listen_port":$port,"output_dir":"${tmpDir.path}/out","auto_accept":true}',
+      '{"device_id":"ffi-test-node","display_name":"FFI-Node","listen_port":$port,"output_dir":"${tmpDir.path}/out","pin":"1357","auto_accept":true}',
     );
     final srcFile = File('${tmpDir.path}/hello.txt');
     await srcFile.writeAsString('MeshSend Dart FFI end-to-end payload');
@@ -24,6 +24,7 @@ void main() {
     try {
       final info = bridge.start(configPath: cfgPath, enableTailcat: false);
       expect(info.deviceId, 'ffi-test-node');
+      expect(info.pin, '1357');
       expect(info.certFp, isNotEmpty);
 
       final peers = bridge.listPeers();
@@ -35,8 +36,8 @@ void main() {
         endpoints: [PeerEndpoint(kind: 'LAN', addr: '127.0.0.1:$port')],
       );
 
-      // 1. Send text over Isolate.run + FFI and verify receiver inbox receives it
-      await bridge.sendText('hello over dart ffi', [selfPeer]);
+      // 1. Send text over Isolate.run + FFI with persisted startup PIN and verify receiver inbox receives it
+      await bridge.sendText('hello over dart ffi', [selfPeer], pin: '1357');
       final receivedTexts = bridge.pollReceivedText();
       expect(receivedTexts, hasLength(1));
       expect(receivedTexts.first.text, 'hello over dart ffi');

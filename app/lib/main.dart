@@ -10,7 +10,7 @@ import 'updater.dart';
 import 'widgets/qr_sheet.dart';
 
 const _buyMeACoffeeUrl = 'https://buymeacoffee.com/karlbasaong';
-const _appVersion = '0.1.14';
+const _appVersion = '0.1.15';
 
 void main() {
   runApp(const MeshSendApp());
@@ -63,6 +63,7 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _pauseRequested = false;
   ({String sessionId, List<String> paths, List<MeshPeer> targets, String pin})?
       _pausedTransfer;
+  final TextEditingController _sendPinController = TextEditingController();
   UpdateInfo? _availableUpdate;
   bool _updating = false;
   double? _updateProgress;
@@ -260,12 +261,25 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<String?> _promptForPin() async {
+  Future<String?> _promptForPin({String? errorText}) async {
     final pin = await showDialog<String>(
       context: context,
-      builder: (_) => const _PinPromptDialog(),
+      builder: (_) => _PinPromptDialog(errorText: errorText),
     );
     return (pin == null || pin.isEmpty) ? null : pin;
+  }
+
+  void _showErrorSnackBar(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          backgroundColor: Theme.of(context).colorScheme.error,
+          duration: const Duration(seconds: 5),
+        ),
+      );
   }
 
   void _openSupportDialog() {
@@ -327,7 +341,8 @@ class _HomeScreenState extends State<HomeScreen> {
     if (paths.isEmpty) return;
 
     final sessionId = 'gui-${DateTime.now().microsecondsSinceEpoch}';
-    await _sendFilesWithPinRetry(bridge, paths, targets, pin: '', sessionId: sessionId);
+    final presetPin = _sendPinController.text.trim();
+    await _sendFilesWithPinRetry(bridge, paths, targets, pin: presetPin, sessionId: sessionId);
   }
 
   void _pauseActiveSend() {
@@ -385,8 +400,12 @@ class _HomeScreenState extends State<HomeScreen> {
         return;
       }
       if (mounted && e.toString().toLowerCase().contains('invalid pin')) {
-        setState(() => _sending = false);
-        final enteredPin = await _promptForPin();
+        setState(() {
+          _sending = false;
+          _pausedTransfer = null;
+        });
+        final errHint = pin.isNotEmpty ? 'Incorrect PIN. Please try again.' : null;
+        final enteredPin = await _promptForPin(errorText: errHint);
         if (enteredPin != null) {
           await _sendFilesWithPinRetry(
             bridge,
@@ -395,13 +414,21 @@ class _HomeScreenState extends State<HomeScreen> {
             pin: enteredPin,
             sessionId: sessionId,
           );
+        } else {
+          _showErrorSnackBar(
+            pin.isNotEmpty
+                ? 'File send failed: incorrect PIN'
+                : 'File send cancelled: receiver requires a PIN',
+          );
         }
         return;
       }
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Send failed: $e')),
-        );
+        setState(() {
+          _pausedTransfer = null;
+          _progress = null;
+        });
+        _showErrorSnackBar('File send failed: $e');
       }
     } finally {
       if (mounted) {
@@ -427,7 +454,12 @@ class _HomeScreenState extends State<HomeScreen> {
     );
     if (text == null || text.isEmpty) return;
 
-    await _sendTextWithPinRetry(bridge, text, targets, pin: '');
+    await _sendTextWithPinRetry(
+      bridge,
+      text,
+      targets,
+      pin: _sendPinController.text.trim(),
+    );
   }
 
   Future<void> _sendTextWithPinRetry(
@@ -445,17 +477,20 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     } catch (e) {
       if (mounted && e.toString().toLowerCase().contains('invalid pin')) {
-        final enteredPin = await _promptForPin();
+        final errHint = pin.isNotEmpty ? 'Incorrect PIN. Please try again.' : null;
+        final enteredPin = await _promptForPin(errorText: errHint);
         if (enteredPin != null) {
           await _sendTextWithPinRetry(bridge, text, targets, pin: enteredPin);
+        } else {
+          _showErrorSnackBar(
+            pin.isNotEmpty
+                ? 'Send text failed: incorrect PIN'
+                : 'Send text cancelled: receiver requires a PIN',
+          );
         }
         return;
       }
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Send text failed: $e')),
-        );
-      }
+      _showErrorSnackBar('Send text failed: $e');
     }
   }
 
@@ -478,6 +513,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void dispose() {
     _pollTimer?.cancel();
     _progressSub?.cancel();
+    _sendPinController.dispose();
     _bridge?.dispose();
     super.dispose();
   }
@@ -915,6 +951,22 @@ class _HomeScreenState extends State<HomeScreen> {
           padding: const EdgeInsets.all(12),
           child: Row(
             children: [
+              SizedBox(
+                width: 132,
+                child: TextField(
+                  controller: _sendPinController,
+                  obscureText: true,
+                  decoration: const InputDecoration(
+                    hintText: 'PIN (opt)',
+                    prefixIcon: Icon(Icons.lock_outline, size: 16),
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                    contentPadding:
+                        EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
               Expanded(
                 child: FilledButton.icon(
                   onPressed: (_sending || _selectedIds.isEmpty) ? null : _pickAndSendFiles,
@@ -1080,7 +1132,8 @@ class _SettingsDialogState extends State<_SettingsDialog> {
 }
 
 class _PinPromptDialog extends StatefulWidget {
-  const _PinPromptDialog();
+  final String? errorText;
+  const _PinPromptDialog({this.errorText});
 
   @override
   State<_PinPromptDialog> createState() => _PinPromptDialogState();
@@ -1109,9 +1162,10 @@ class _PinPromptDialogState extends State<_PinPromptDialog> {
         controller: _controller,
         autofocus: true,
         obscureText: true,
-        decoration: const InputDecoration(
+        decoration: InputDecoration(
           hintText: 'Enter receiver PIN',
-          border: OutlineInputBorder(),
+          errorText: widget.errorText,
+          border: const OutlineInputBorder(),
         ),
         onSubmitted: (v) => Navigator.pop(context, v.trim()),
       ),

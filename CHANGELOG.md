@@ -2,6 +2,10 @@
 
 All notable changes to **MeshSend** are documented here.
 
+## [0.1.15] - 2026-12-13
+### Changed
+- Fix persisted PIN display in Settings, add pre-send PIN field, and improve failed send/PIN error notifications
+
 ## [0.1.14] - 2026-12-13
 ### Changed
 - Add pipelined Stripe-and-Swap mesh, 4-chunk concurrency, auto ModeDirect fallback, and Pause/Resume
