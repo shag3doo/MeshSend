@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -82,10 +85,31 @@ func (p Peer) BestEndpoint() (Endpoint, bool) {
 type PeerRegistry struct {
 	mu    sync.RWMutex
 	peers map[string]*Peer
+	ttl   time.Duration
 }
 
+const DefaultPeerTTL = 15 * time.Second
+
 func NewPeerRegistry() *PeerRegistry {
-	return &PeerRegistry{peers: make(map[string]*Peer)}
+	return &PeerRegistry{
+		peers: make(map[string]*Peer),
+		ttl:   DefaultPeerTTL,
+	}
+}
+
+// Prune removes peers not seen within maxAge.
+func (r *PeerRegistry) Prune(maxAge time.Duration) {
+	if maxAge <= 0 {
+		return
+	}
+	cutoff := time.Now().Add(-maxAge)
+	r.mu.Lock()
+	for id, p := range r.peers {
+		if p.LastSeen.Before(cutoff) {
+			delete(r.peers, id)
+		}
+	}
+	r.mu.Unlock()
 }
 
 // Upsert merges a discovered peer into the registry by DeviceID.
@@ -136,8 +160,10 @@ func (r *PeerRegistry) Upsert(p Peer) {
 	}
 }
 
-// List returns all peers sorted by best route priority, then display name.
+// List returns all active peers sorted by best route priority, then display name.
+// Peers older than the registry TTL are pruned automatically.
 func (r *PeerRegistry) List() []Peer {
+	r.Prune(r.ttl)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	out := make([]Peer, 0, len(r.peers))
@@ -496,7 +522,141 @@ func DiscoverTailnet(ctx context.Context, socketPath string, defaultPort int) ([
 		}
 		lastErr = err
 	}
+	// Fallback to local `tailscale status --json` CLI (handles macOS App Store / sandboxed tailscaled).
+	if peers, err := discoverTailnetCLI(ctx, defaultPort); err == nil {
+		return peers, nil
+	}
 	return nil, lastErr
+}
+
+func discoverTailnetCLI(ctx context.Context, defaultPort int) ([]Peer, error) {
+	bins := []string{"tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"}
+	if home, err := os.UserHomeDir(); err == nil {
+		bins = append(bins, filepath.Join(home, ".local", "bin", "tailscale"))
+	}
+	var binPath string
+	for _, b := range bins {
+		if p, err := exec.LookPath(b); err == nil {
+			binPath = p
+			break
+		}
+	}
+	if binPath == "" {
+		return nil, errors.New("tailscale CLI not found")
+	}
+	cmdCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(cmdCtx, binPath, "status", "--json").Output()
+	if err != nil {
+		return nil, err
+	}
+	var st tailscaleStatus
+	if err := json.Unmarshal(out, &st); err != nil {
+		return nil, err
+	}
+	return tailscaleStatusToPeers(st, defaultPort), nil
+}
+
+func tailscaleStatusToPeers(st tailscaleStatus, defaultPort int) []Peer {
+	type candidate struct {
+		fallbackID string
+		name       string
+		addr       string
+	}
+	var cands []candidate
+	for _, tp := range st.Peer {
+		if !tp.Online || len(tp.TailscaleIPs) == 0 {
+			continue
+		}
+		ip := firstIPv4(tp.TailscaleIPs)
+		if ip == "" {
+			ip = tp.TailscaleIPs[0]
+		}
+		name := tp.HostName
+		if name == "" {
+			name = strings.TrimSuffix(tp.DNSName, ".")
+		}
+		cands = append(cands, candidate{
+			fallbackID: "tailnet-" + tp.ID,
+			name:       name,
+			addr:       net.JoinHostPort(ip, strconv.Itoa(defaultPort)),
+		})
+	}
+	if len(cands) == 0 {
+		return nil
+	}
+
+	// Probe online Tailnet peers concurrently on /v1/info so only devices actually
+	// running MeshSend appear, and so their real device_id deduplicates with LAN mDNS.
+	var (
+		wg    sync.WaitGroup
+		mu    sync.Mutex
+		peers []Peer
+	)
+	for _, c := range cands {
+		c := c
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			info, ok := probeMeshSendPeer(c.addr, 600*time.Millisecond)
+			if !ok {
+				return
+			}
+			id := info.DeviceID
+			if id == "" {
+				id = c.fallbackID
+			}
+			name := info.DisplayName
+			if name == "" {
+				name = c.name
+			}
+			p := Peer{
+				DeviceID:    id,
+				DisplayName: name,
+				Wired:       info.Wired,
+				TailcatAddr: info.TailcatAddr,
+				Endpoints: []Endpoint{{
+					Kind: RouteTailnet,
+					Addr: c.addr,
+				}},
+				LastSeen: time.Now(),
+			}
+			mu.Lock()
+			peers = append(peers, p)
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	return peers
+}
+
+type peerInfoResponse struct {
+	DeviceID    string `json:"device_id"`
+	DisplayName string `json:"display_name"`
+	Wired       bool   `json:"wired"`
+	TailcatAddr string `json:"tailcat_addr"`
+}
+
+func probeMeshSendPeer(addr string, timeout time.Duration) (peerInfoResponse, bool) {
+	client := &http.Client{
+		Transport: &http.Transport{
+			TLSClientConfig: ClientTLSConfig(),
+		},
+		Timeout: timeout,
+	}
+	resp, err := client.Get("https://" + addr + "/v1/info")
+	if err != nil {
+		return peerInfoResponse{}, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return peerInfoResponse{}, false
+	}
+	var info peerInfoResponse
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil || info.DeviceID == "" {
+		return peerInfoResponse{}, false
+	}
+	return info, true
 }
 
 func queryLocalAPI(ctx context.Context, target string, defaultPort int) ([]Peer, error) {
@@ -531,31 +691,7 @@ func queryLocalAPI(ctx context.Context, target string, defaultPort int) ([]Peer,
 	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
 		return nil, err
 	}
-	now := time.Now()
-	var peers []Peer
-	for _, tp := range st.Peer {
-		if !tp.Online || len(tp.TailscaleIPs) == 0 {
-			continue
-		}
-		ip := firstIPv4(tp.TailscaleIPs)
-		if ip == "" {
-			ip = tp.TailscaleIPs[0]
-		}
-		name := tp.HostName
-		if name == "" {
-			name = strings.TrimSuffix(tp.DNSName, ".")
-		}
-		peers = append(peers, Peer{
-			DeviceID:    "tailnet-" + tp.ID,
-			DisplayName: name,
-			Endpoints: []Endpoint{{
-				Kind: RouteTailnet,
-				Addr: net.JoinHostPort(ip, strconv.Itoa(defaultPort)),
-			}},
-			LastSeen: now,
-		})
-	}
-	return peers, nil
+	return tailscaleStatusToPeers(st, defaultPort), nil
 }
 
 func firstIPv4(ips []string) string {

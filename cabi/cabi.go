@@ -99,11 +99,26 @@ func meshsend_start(configPath *C.char, enableTailcat C.int) *C.char {
 	}
 
 	_ = core.StartMDNS(ctx, cfg, registry)
-	if peers, err := core.DiscoverTailnet(ctx, cfg.TailscaledSocket, cfg.ListenPort); err == nil {
-		for _, p := range peers {
-			registry.Upsert(p)
+	refreshTailnet := func() {
+		if peers, err := core.DiscoverTailnet(ctx, cfg.TailscaledSocket, cfg.ListenPort); err == nil {
+			for _, p := range peers {
+				registry.Upsert(p)
+			}
 		}
 	}
+	refreshTailnet()
+	go func() {
+		ticker := time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				refreshTailnet()
+			}
+		}
+	}()
 	return cJSON(map[string]any{
 		"ok":           true,
 		"addr":         addr,

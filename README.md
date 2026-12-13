@@ -4,6 +4,7 @@
 
 - **Repository**: https://github.com/shag3doo/MeshSend
 - **Downloads (Windows Installer & Binaries)**: https://github.com/shag3doo/MeshSend/releases
+- **License**: [GNU General Public License v3.0](LICENSE)
 
 ## Install
 
@@ -227,3 +228,9 @@ If MeshSend saves you time, consider supporting development:
 <a href="https://buymeacoffee.com/karlbasaong">
   <img src="docs/buymeacoffee-qr.png" width="180" alt="Buy Me a Coffee QR Code" />
 </a>
+
+---
+
+## License
+
+MeshSend is free software licensed under the **GNU General Public License v3.0 (GPLv3)** — see [LICENSE](LICENSE) for details.

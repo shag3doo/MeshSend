@@ -40,6 +40,17 @@ func TestPeerDeduplicationAndRoutePriority(t *testing.T) {
 	if len(peers[0].Endpoints) != 3 {
 		t.Fatalf("expected 3 merged endpoints, got %d", len(peers[0].Endpoints))
 	}
+
+	// Stale peer older than TTL must be pruned on List()
+	reg.Upsert(Peer{
+		DeviceID:    "stale-peer",
+		DisplayName: "Dead-Node",
+		Endpoints:   []Endpoint{{Kind: RouteLAN, Addr: "192.168.1.99:53317"}},
+		LastSeen:    peers[0].LastSeen.Add(-DefaultPeerTTL - 1),
+	})
+	if got := reg.List(); len(got) != 1 {
+		t.Fatalf("expected stale peer to be pruned, got %d peers", len(got))
+	}
 }
 
 func TestSelectTransferMode(t *testing.T) {
@@ -104,6 +115,36 @@ func TestGenerateTailcatKey(t *testing.T) {
 	}
 	if priv == "" || pub == "" || priv == pub {
 		t.Fatalf("unexpected keypair: priv=%q pub=%q", priv, pub)
+	}
+}
+
+func TestProbeMeshSendPeerFiltersNonMeshSend(t *testing.T) {
+	cfg := &Config{
+		DeviceID:    "real-uuid-123",
+		DisplayName: "Active-MeshSend",
+		OutputDir:   t.TempDir(),
+	}
+	srv := NewServer(cfg, nil)
+	addr, err := srv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close(context.Background())
+
+	info, ok := probeMeshSendPeer(addr, 500*1e6)
+	if !ok || info.DeviceID != "real-uuid-123" || info.DisplayName != "Active-MeshSend" {
+		t.Fatalf("expected active MeshSend peer info, got ok=%v info=%+v", ok, info)
+	}
+
+	// Closed port must not pass probe
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedAddr := ln.Addr().String()
+	ln.Close()
+	if _, ok := probeMeshSendPeer(closedAddr, 200*1e6); ok {
+		t.Fatal("expected closed port to be filtered out")
 	}
 }
 

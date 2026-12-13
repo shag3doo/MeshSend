@@ -105,6 +105,7 @@ func NewServer(cfg *Config, onOffer OfferHandler) *Server {
 		sessions: make(map[string]*rxSession),
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/info", s.handleInfo)
 	mux.HandleFunc("POST /v1/offer", s.handleOffer)
 	mux.HandleFunc("PUT /v1/chunk/{session}/{index}", s.handlePutChunk)
 	mux.HandleFunc("GET /v1/chunk/{session}/{index}", s.handleGetChunk)
@@ -172,6 +173,15 @@ func (s *Server) Close(ctx context.Context) error {
 		_ = tc.Close()
 	}
 	return s.httpSrv.Shutdown(ctx)
+}
+
+func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"device_id":    s.cfg.DeviceID,
+		"display_name": s.cfg.DisplayName,
+		"wired":        s.cfg.Wired,
+		"tailcat_addr": s.cfg.TailcatAddr,
+	})
 }
 
 func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
