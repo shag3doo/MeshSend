@@ -106,14 +106,38 @@ build_win_dll() {
     go build -buildmode=c-shared -o "${DIST_DIR}/windows/libmeshsend.dll" ./cabi)
 }
 
+build_dmg() {
+  echo "==> Building macOS release .app + .dmg..."
+  local version="${MESHSEND_VERSION:-0.1.0}"
+  local dmg_out="${DIST_DIR}/MeshSend-${version}-macOS-arm64.dmg"
+  local stage="${DIST_DIR}/dmg-stage"
+
+  (cd "${ROOT_DIR}" && CGO_ENABLED=1 go build -buildmode=c-shared -o bin/libmeshsend.dylib ./cabi)
+  (cd "${ROOT_DIR}/app" && flutter pub get && flutter build macos --release)
+
+  local app_src="${ROOT_DIR}/app/build/macos/Build/Products/Release/meshsend_app.app"
+  rm -rf "${stage}" "${dmg_out}"
+  mkdir -p "${stage}"
+  cp -R "${app_src}" "${stage}/MeshSend.app"
+  cp "${ROOT_DIR}/bin/libmeshsend.dylib" "${stage}/MeshSend.app/Contents/Frameworks/"
+  xattr -cr "${stage}/MeshSend.app"
+  codesign --force --deep --sign - "${stage}/MeshSend.app"
+  ln -s /Applications "${stage}/Applications"
+
+  hdiutil create -volname "MeshSend" -srcfolder "${stage}" -ov -format UDZO "${dmg_out}"
+  rm -rf "${stage}"
+  echo "    created ${dmg_out}"
+}
+
 case "${cmd}" in
   cli)         build_cli ;;
+  dmg)         build_dmg ;;
   xcframework) build_xcframework ;;
   android)     build_android ;;
   linux-so)    build_linux_so ;;
   win-dll)     build_win_dll ;;
   *)
-    echo "Usage: $0 [cli|xcframework|android|linux-so|win-dll]" >&2
+    echo "Usage: $0 [cli|dmg|xcframework|android|linux-so|win-dll]" >&2
     exit 1
     ;;
 esac

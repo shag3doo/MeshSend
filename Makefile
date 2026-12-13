@@ -30,6 +30,9 @@ run-macos: cabi-mac
 package-cli:
 	bash scripts/package.sh cli
 
+package-dmg:
+	bash scripts/package.sh dmg
+
 package-xcframework:
 	bash scripts/package.sh xcframework
 
