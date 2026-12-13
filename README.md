@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/social-preview.png" alt="MeshSend Banner" width="760" />
+</p>
+
 # <img src="docs/meshsend-icon.png" width="32" align="absmiddle" alt="MeshSend Icon" /> MeshSend
 
 **Cross-platform, account-optional file and text sharing** that unifies **LAN mDNS speed**, **Tailscale tailnet convenience**, and **Tailcat's zero-account P2P NAT traversal** — with automatic smart multi-send routing (`Direct`, `LAN Hub Relay`, and `Stripe-and-Swap`).
