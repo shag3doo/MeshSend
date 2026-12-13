@@ -9,6 +9,7 @@ import 'ffi/meshsend_bridge.dart';
 import 'widgets/qr_sheet.dart';
 
 const _buyMeACoffeeUrl = 'https://buymeacoffee.com/karlbasaong';
+const _appVersion = '0.1.9';
 
 void main() {
   runApp(const MeshSendApp());
@@ -169,127 +170,37 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _openSettingsDialog() async {
     final bridge = _bridge;
     if (bridge == null) return;
-    final pathController = TextEditingController(text: _nodeInfo?.outputDir ?? '');
-    final pinController = TextEditingController(text: _nodeInfo?.pin ?? '');
-    await showDialog<void>(
+    final res = await showDialog<({String dir, String pin})>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Settings'),
-        content: SizedBox(
-          width: 440,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text('Download Folder', style: TextStyle(fontWeight: FontWeight.w600)),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: pathController,
-                      decoration: const InputDecoration(
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton.tonalIcon(
-                    onPressed: () async {
-                      final picked = await FilePicker.platform.getDirectoryPath(
-                        dialogTitle: 'Choose Download Folder',
-                        initialDirectory: pathController.text,
-                      );
-                      if (picked != null && picked.isNotEmpty) {
-                        pathController.text = picked;
-                      }
-                    },
-                    icon: const Icon(Icons.folder_open, size: 18),
-                    label: const Text('Browse'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              const Text('Receiver PIN (Optional Security)', style: TextStyle(fontWeight: FontWeight.w600)),
-              const SizedBox(height: 6),
-              TextField(
-                controller: pinController,
-                decoration: const InputDecoration(
-                  hintText: 'Leave empty to allow any sender',
-                  helperText: 'When set, senders must enter this PIN before sending files or text.',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                  prefixIcon: Icon(Icons.lock_outline, size: 18),
-                ),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          FilledButton(
-            onPressed: () {
-              try {
-                final nextDir = pathController.text.trim();
-                var updated = _nodeInfo;
-                if (nextDir.isNotEmpty && nextDir != _nodeInfo?.outputDir) {
-                  final savedDir = bridge.setOutputDir(nextDir);
-                  updated = updated?.copyWith(outputDir: savedDir);
-                }
-                final savedPin = bridge.setPin(pinController.text.trim());
-                updated = updated?.copyWith(pin: savedPin);
-                if (mounted) setState(() => _nodeInfo = updated);
-              } catch (e) {
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Could not save settings: $e')),
-                  );
-                }
-              }
-              Navigator.pop(ctx);
-            },
-            child: const Text('Save'),
-          ),
-        ],
+      builder: (_) => _SettingsDialog(
+        initialDir: _nodeInfo?.outputDir ?? '',
+        initialPin: _nodeInfo?.pin ?? '',
       ),
     );
-    pathController.dispose();
-    pinController.dispose();
+    if (res == null || !mounted) return;
+    try {
+      var updated = _nodeInfo;
+      if (res.dir.isNotEmpty && res.dir != _nodeInfo?.outputDir) {
+        final savedDir = bridge.setOutputDir(res.dir);
+        updated = updated?.copyWith(outputDir: savedDir);
+      }
+      final savedPin = bridge.setPin(res.pin);
+      updated = updated?.copyWith(pin: savedPin);
+      if (mounted) setState(() => _nodeInfo = updated);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not save settings: $e')),
+        );
+      }
+    }
   }
 
   Future<String?> _promptForPin() async {
-    final controller = TextEditingController();
     final pin = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Row(
-          children: [
-            Icon(Icons.lock_outline),
-            SizedBox(width: 8),
-            Text('Receiver PIN Required'),
-          ],
-        ),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          obscureText: true,
-          decoration: const InputDecoration(
-            hintText: 'Enter receiver PIN',
-            border: OutlineInputBorder(),
-          ),
-          onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
-            child: const Text('Send'),
-          ),
-        ],
-      ),
+      builder: (_) => const _PinPromptDialog(),
     );
-    controller.dispose();
     return (pin == null || pin.isEmpty) ? null : pin;
   }
 
@@ -400,48 +311,10 @@ class _HomeScreenState extends State<HomeScreen> {
     final targets = _selectedPeers;
     if (bridge == null || targets.isEmpty) return;
 
-    final controller = TextEditingController();
     final text = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Send text to ${targets.length} peer(s)'),
-        content: SizedBox(
-          width: 420,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              TextField(
-                controller: controller,
-                maxLines: 5,
-                autofocus: true,
-                decoration: const InputDecoration(
-                  hintText: 'Type or paste text to send…',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 6),
-              TextButton.icon(
-                onPressed: () async {
-                  final clip = await Clipboard.getData(Clipboard.kTextPlain);
-                  if (clip?.text != null) controller.text = clip!.text!;
-                },
-                icon: const Icon(Icons.paste, size: 16),
-                label: const Text('Paste from clipboard'),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, controller.text),
-            child: const Text('Send'),
-          ),
-        ],
-      ),
+      builder: (_) => _SendTextDialog(peerCount: targets.length),
     );
-    controller.dispose();
     if (text == null || text.isEmpty) return;
 
     await _sendTextWithPinRetry(bridge, text, targets, pin: '');
@@ -504,7 +377,24 @@ class _HomeScreenState extends State<HomeScreen> {
     final peers = _allPeers;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('MeshSend'),
+        title: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('MeshSend'),
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Text(
+                'v$_appVersion',
+                style: Theme.of(context).textTheme.labelSmall,
+              ),
+            ),
+          ],
+        ),
         actions: [
           IconButton(
             tooltip: 'Buy Me a Coffee',
@@ -886,6 +776,209 @@ class _RouteBadge extends StatelessWidget {
         kind,
         style: TextStyle(color: _color, fontSize: 12, fontWeight: FontWeight.w600),
       ),
+    );
+  }
+}
+
+class _SettingsDialog extends StatefulWidget {
+  final String initialDir;
+  final String initialPin;
+
+  const _SettingsDialog({required this.initialDir, required this.initialPin});
+
+  @override
+  State<_SettingsDialog> createState() => _SettingsDialogState();
+}
+
+class _SettingsDialogState extends State<_SettingsDialog> {
+  late final TextEditingController _pathController;
+  late final TextEditingController _pinController;
+
+  @override
+  void initState() {
+    super.initState();
+    _pathController = TextEditingController(text: widget.initialDir);
+    _pinController = TextEditingController(text: widget.initialPin);
+  }
+
+  @override
+  void dispose() {
+    _pathController.dispose();
+    _pinController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Settings'),
+      content: SizedBox(
+        width: 440,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Download Folder', style: TextStyle(fontWeight: FontWeight.w600)),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _pathController,
+                    decoration: const InputDecoration(
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton.tonalIcon(
+                  onPressed: () async {
+                    final picked = await FilePicker.platform.getDirectoryPath(
+                      dialogTitle: 'Choose Download Folder',
+                      initialDirectory: _pathController.text,
+                    );
+                    if (picked != null && picked.isNotEmpty && mounted) {
+                      _pathController.text = picked;
+                    }
+                  },
+                  icon: const Icon(Icons.folder_open, size: 18),
+                  label: const Text('Browse'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            const Text('Receiver PIN (Optional Security)', style: TextStyle(fontWeight: FontWeight.w600)),
+            const SizedBox(height: 6),
+            TextField(
+              controller: _pinController,
+              decoration: const InputDecoration(
+                hintText: 'Leave empty to allow any sender',
+                helperText: 'When set, senders must enter this PIN before sending files or text.',
+                border: OutlineInputBorder(),
+                isDense: true,
+                prefixIcon: Icon(Icons.lock_outline, size: 18),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(
+          onPressed: () => Navigator.pop(
+            context,
+            (dir: _pathController.text.trim(), pin: _pinController.text.trim()),
+          ),
+          child: const Text('Save'),
+        ),
+      ],
+    );
+  }
+}
+
+class _PinPromptDialog extends StatefulWidget {
+  const _PinPromptDialog();
+
+  @override
+  State<_PinPromptDialog> createState() => _PinPromptDialogState();
+}
+
+class _PinPromptDialogState extends State<_PinPromptDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Row(
+        children: [
+          Icon(Icons.lock_outline),
+          SizedBox(width: 8),
+          Text('Receiver PIN Required'),
+        ],
+      ),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        obscureText: true,
+        decoration: const InputDecoration(
+          hintText: 'Enter receiver PIN',
+          border: OutlineInputBorder(),
+        ),
+        onSubmitted: (v) => Navigator.pop(context, v.trim()),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _controller.text.trim()),
+          child: const Text('Send'),
+        ),
+      ],
+    );
+  }
+}
+
+class _SendTextDialog extends StatefulWidget {
+  final int peerCount;
+  const _SendTextDialog({required this.peerCount});
+
+  @override
+  State<_SendTextDialog> createState() => _SendTextDialogState();
+}
+
+class _SendTextDialogState extends State<_SendTextDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('Send text to ${widget.peerCount} peer(s)'),
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            TextField(
+              controller: _controller,
+              maxLines: 5,
+              autofocus: true,
+              decoration: const InputDecoration(
+                hintText: 'Type or paste text to send…',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 6),
+            TextButton.icon(
+              onPressed: () async {
+                final clip = await Clipboard.getData(Clipboard.kTextPlain);
+                if (clip?.text != null && mounted) _controller.text = clip!.text!;
+              },
+              icon: const Icon(Icons.paste, size: 16),
+              label: const Text('Paste from clipboard'),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _controller.text),
+          child: const Text('Send'),
+        ),
+      ],
     );
   }
 }

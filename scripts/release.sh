@@ -53,6 +53,7 @@ def sub_file(rel, pattern, repl):
         p.write_text(new)
 
 sub_file("app/pubspec.yaml", r"(?m)^version:\s*[0-9]+\.[0-9]+\.[0-9]+\+[0-9]+", f"version: {ver}+1")
+sub_file("app/lib/main.dart", r"const _appVersion = '[0-9]+\.[0-9]+\.[0-9]+';", f"const _appVersion = '{ver}';")
 sub_file("deploy/windows/meshsend.iss", r'#define MyAppVersion "[0-9]+\.[0-9]+\.[0-9]+"', f'#define MyAppVersion "{ver}"')
 sub_file("README.md", r"MeshSend-Setup-[0-9]+\.[0-9]+\.[0-9]+-x64\.exe", f"MeshSend-Setup-{ver}-x64.exe")
 sub_file("README.md", r"MeshSend-[0-9]+\.[0-9]+\.[0-9]+-macOS-arm64\.dmg", f"MeshSend-{ver}-macOS-arm64.dmg")
