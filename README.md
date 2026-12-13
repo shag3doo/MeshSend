@@ -1,4 +1,4 @@
-# MeshSend
+# <img src="docs/meshsend-icon.png" width="32" align="absmiddle" alt="MeshSend Icon" /> MeshSend
 
 **Cross-platform, account-optional file and text sharing** that unifies **LAN mDNS speed**, **Tailscale tailnet convenience**, and **Tailcat's zero-account P2P NAT traversal** — with automatic smart multi-send routing (`Direct`, `LAN Hub Relay`, and `Stripe-and-Swap`).
 
@@ -9,16 +9,16 @@
 ## Install
 
 ### Windows (Zero Dependencies)
-1. Download **`MeshSend-Setup-0.1.11-x64.exe`** from [GitHub Releases](https://github.com/shag3doo/MeshSend/releases).
+1. Download **`MeshSend-Setup-0.1.12-x64.exe`** from [GitHub Releases](https://github.com/shag3doo/MeshSend/releases).
 2. Double-click to install the native Flutter GUI (`meshsend_app.exe`), `libmeshsend.dll`, and CLI (`meshsend.exe`), with optional Explorer right-click **"Send with MeshSend"** and `PATH` integration.
 
 ### macOS (Zero Dependencies)
-1. Download **`MeshSend-0.1.11-macOS-arm64.dmg`** from [GitHub Releases](https://github.com/shag3doo/MeshSend/releases).
+1. Download **`MeshSend-0.1.12-macOS-arm64.dmg`** from [GitHub Releases](https://github.com/shag3doo/MeshSend/releases).
 2. Open the `.dmg` and drag **MeshSend.app** into **Applications**.
 *(Or build from source: `make build` for CLI / `make run-macos` for GUI.)*
 
 ### Linux (Universal AppImage)
-1. Download **`MeshSend-0.1.11-linux-x86_64.AppImage`** from [GitHub Releases](https://github.com/shag3doo/MeshSend/releases).
+1. Download **`MeshSend-0.1.12-linux-x86_64.AppImage`** from [GitHub Releases](https://github.com/shag3doo/MeshSend/releases).
 2. Make it executable and run:
    ```bash
    chmod +x MeshSend-*.AppImage

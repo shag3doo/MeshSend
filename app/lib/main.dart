@@ -10,7 +10,7 @@ import 'updater.dart';
 import 'widgets/qr_sheet.dart';
 
 const _buyMeACoffeeUrl = 'https://buymeacoffee.com/karlbasaong';
-const _appVersion = '0.1.11';
+const _appVersion = '0.1.12';
 
 void main() {
   runApp(const MeshSendApp());
@@ -441,6 +441,8 @@ class _HomeScreenState extends State<HomeScreen> {
         title: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
+            Image.asset('assets/meshsend_icon.png', width: 26, height: 26),
+            const SizedBox(width: 8),
             const Text('MeshSend'),
             const SizedBox(width: 8),
             Container(

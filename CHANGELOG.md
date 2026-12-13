@@ -2,6 +2,10 @@
 
 All notable changes to **MeshSend** are documented here.
 
+## [0.1.12] - 2026-12-13
+### Changed
+- Add custom MeshSend app icon across macOS, Windows, Linux, and docs
+
 ## [0.1.11] - 2026-12-13
 ### Added
 - Built-in auto-updater checking GitHub Releases on startup and from Settings, with SHA-256 verification and one-click install (silent in-place upgrade on Windows, atomic self-replace on Linux AppImage, auto-mount `.dmg` on macOS).

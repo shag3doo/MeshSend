@@ -1,4 +1,4 @@
-# Welcome to MeshSend
+# <img src="https://raw.githubusercontent.com/shag3doo/MeshSend/main/docs/meshsend-icon.png" width="32" align="absmiddle" alt="MeshSend Icon" /> Welcome to MeshSend
 
 **Fast, private file and text sharing across all your devices — no account, no cloud, no file-size limits.**
 

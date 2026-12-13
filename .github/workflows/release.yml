@@ -44,6 +44,7 @@ jobs:
         working-directory: app
         run: |
           flutter create . --platforms=windows
+          Copy-Item ..\deploy\windows\meshsend.ico windows\runner\resources\app_icon.ico -Force
           (Get-Content windows\runner\main.cpp) -replace 'L"meshsend_app"', 'L"MeshSend"' | Set-Content windows\runner\main.cpp
           flutter pub get
           flutter build windows --release
@@ -179,7 +180,7 @@ jobs:
           mkdir -p "$APPDIR/usr/bin"
           cp -r app/build/linux/x64/release/bundle/* "$APPDIR/usr/bin/"
           cp bin/libmeshsend.so "$APPDIR/usr/bin/lib/libmeshsend.so"
-          cp app/macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_256.png "$APPDIR/meshsend.png"
+          cp app/assets/meshsend_icon.png "$APPDIR/meshsend.png"
 
           cat > "$APPDIR/meshsend.desktop" <<'EOF'
           [Desktop Entry]

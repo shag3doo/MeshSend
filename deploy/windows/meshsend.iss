@@ -2,7 +2,7 @@
 ; Compile on Windows with: iscc deploy\windows\meshsend.iss
 
 #define MyAppName "MeshSend"
-#define MyAppVersion "0.1.11"
+#define MyAppVersion "0.1.12"
 #define MyAppPublisher "MeshSend"
 #define MyAppExeName "meshsend_app.exe"
 
@@ -16,6 +16,8 @@ DefaultGroupName={#MyAppName}
 PrivilegesRequired=lowest
 OutputDir=..\..\dist
 OutputBaseFilename=MeshSend-Setup-{#MyAppVersion}-x64
+SetupIconFile=meshsend.ico
+UninstallDisplayIcon={app}\{#MyAppExeName}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
