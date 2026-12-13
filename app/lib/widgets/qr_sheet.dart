@@ -31,13 +31,7 @@ class _QrPairingSheetState extends State<QrPairingSheet> {
   void _acceptUri(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return;
-    if (!trimmed.startsWith('meshsend://tc') && !trimmed.startsWith('tc')) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Expected a meshsend://tc... or tc... address')),
-      );
-      return;
-    }
-    Navigator.of(context).pop(MeshPeer.fromTailcatUri(trimmed));
+    Navigator.of(context).pop(MeshPeer.fromManualAddress(trimmed));
   }
 
   @override
@@ -152,7 +146,9 @@ class _QrPairingSheetState extends State<QrPairingSheet> {
           ] else
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 20),
-              child: Text('Paste a remote peer\'s meshsend://tc... address below:'),
+              child: Text(
+                'Paste a Tailcat URI (meshsend://tc...), Tailnet IP (100.x.y.z), or LAN IP:',
+              ),
             ),
           Row(
             children: [
@@ -160,7 +156,7 @@ class _QrPairingSheetState extends State<QrPairingSheet> {
                 child: TextField(
                   controller: _manualController,
                   decoration: const InputDecoration(
-                    hintText: 'meshsend://tc...',
+                    hintText: 'meshsend://tc... or 192.168.0.x or 100.x.y.z',
                     border: OutlineInputBorder(),
                     isDense: true,
                   ),

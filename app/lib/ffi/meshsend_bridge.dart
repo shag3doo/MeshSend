@@ -129,6 +129,22 @@ class MeshPeer {
     );
   }
 
+  factory MeshPeer.fromManualAddress(String raw, {int defaultPort = 53317}) {
+    final trimmed = raw.trim();
+    if (trimmed.startsWith('meshsend://tc') || trimmed.startsWith('tc')) {
+      return MeshPeer.fromTailcatUri(trimmed);
+    }
+    final addr = trimmed.contains(':') ? trimmed : '$trimmed:$defaultPort';
+    final isTailnet = trimmed.startsWith('100.');
+    return MeshPeer(
+      deviceId: addr,
+      displayName: trimmed,
+      endpoints: [
+        PeerEndpoint(kind: isTailnet ? 'Tailnet' : 'LAN', addr: addr),
+      ],
+    );
+  }
+
   Map<String, dynamic> toJson() => {
         'device_id': deviceId,
         'display_name': displayName,

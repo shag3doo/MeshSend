@@ -214,6 +214,7 @@ func (r *PeerRegistry) Find(query string) (Peer, bool) {
 
 const (
 	mdnsMulticastAddr = "224.0.0.251:5353"
+	lanBeaconPort     = DefaultPort // UDP broadcast fallback on 53317 (avoids OS port 5353 conflicts)
 	mdnsServiceName   = "_meshsend._tcp.local"
 )
 
@@ -373,73 +374,158 @@ func BrowseMDNS(ctx context.Context, cfg *Config, reg *PeerRegistry) error {
 }
 
 func runMDNS(ctx context.Context, cfg *Config, reg *PeerRegistry, announce bool) error {
-	gaddr, err := net.ResolveUDPAddr("udp4", mdnsMulticastAddr)
-	if err != nil {
-		return err
-	}
-	conn, err := net.ListenMulticastUDP("udp4", nil, gaddr)
-	if err != nil {
-		return fmt.Errorf("mdns listen: %w", err)
-	}
-	_ = conn.SetReadBuffer(65536)
-
-	sendConn, _ := net.DialUDP("udp4", nil, gaddr)
 	var annPkt []byte
 	if announce {
 		annPkt = EncodeMDNSAnnouncement(cfg)
 	}
+	queryPkt := EncodeMDNSQuery()
 
-	// Listener loop
-	go func() {
-		defer conn.Close()
-		buf := make([]byte, 4096)
-		for {
-			_ = conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-			n, src, err := conn.ReadFromUDP(buf)
-			if err != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				continue
-			}
-			pkt := buf[:n]
-			if announce && sendConn != nil && IsMDNSQuery(pkt) {
-				_, _ = sendConn.Write(annPkt)
-				continue
-			}
-			peer, err := DecodeMDNSAnnouncement(pkt, src.IP)
-			if err != nil || peer.DeviceID == cfg.DeviceID {
-				continue
-			}
-			reg.Upsert(*peer)
-		}
-	}()
-
-	// Announcer / initial query loop
-	go func() {
-		if sendConn == nil {
+	handlePacket := func(pkt []byte, srcIP net.IP, replyFn func([]byte)) {
+		if announce && replyFn != nil && IsMDNSQuery(pkt) {
+			replyFn(annPkt)
 			return
 		}
-		defer sendConn.Close()
+		peer, err := DecodeMDNSAnnouncement(pkt, srcIP)
+		if err != nil || peer.DeviceID == cfg.DeviceID {
+			return
+		}
+		reg.Upsert(*peer)
+	}
+
+	// 1. Bind mDNS (224.0.0.251:5353) on every active IPv4 multicast interface (fixes macOS/Windows utun/Wi-Fi binding).
+	gaddr, err := net.ResolveUDPAddr("udp4", mdnsMulticastAddr)
+	if err == nil {
+		ifaces := activeIPv4Interfaces()
+		for _, ifi := range ifaces {
+			ifi := ifi
+			conn, err := net.ListenMulticastUDP("udp4", &ifi, gaddr)
+			if err != nil {
+				continue
+			}
+			_ = conn.SetReadBuffer(65536)
+			go serveDiscoveryUDP(ctx, conn, func(pkt []byte, src *net.UDPAddr) {
+				handlePacket(pkt, src.IP, func(b []byte) {
+					broadcastDiscoveryPacket(b, gaddr)
+				})
+			})
+		}
+	}
+
+	// 2. Also listen on UDP port 53317 for subnet broadcast beacons (works even when port 5353
+	// is locked by Windows mDNSResponder or IGMP snooping drops multicast on Wi-Fi routers).
+	bcastListen, bcastErr := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: lanBeaconPort})
+	if bcastErr == nil {
+		go serveDiscoveryUDP(ctx, bcastListen, func(pkt []byte, src *net.UDPAddr) {
+			handlePacket(pkt, src.IP, func(b []byte) {
+				broadcastDiscoveryPacket(b, gaddr)
+			})
+		})
+	}
+
+	// Periodic announcer / initial browser query loop
+	go func() {
 		if announce {
-			_, _ = sendConn.Write(annPkt)
-			ticker := time.NewTicker(5 * time.Second)
+			broadcastDiscoveryPacket(annPkt, gaddr)
+			// Also query on startup so newly started nodes discover existing peers immediately.
+			broadcastDiscoveryPacket(queryPkt, gaddr)
+			ticker := time.NewTicker(4 * time.Second)
 			defer ticker.Stop()
 			for {
 				select {
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
-					_, _ = sendConn.Write(annPkt)
+					broadcastDiscoveryPacket(annPkt, gaddr)
 				}
 			}
 		} else {
-			q := EncodeMDNSQuery()
-			_, _ = sendConn.Write(q)
+			broadcastDiscoveryPacket(queryPkt, gaddr)
 			<-ctx.Done()
 		}
 	}()
 	return nil
+}
+
+func serveDiscoveryUDP(ctx context.Context, conn *net.UDPConn, onPacket func([]byte, *net.UDPAddr)) {
+	defer conn.Close()
+	buf := make([]byte, 4096)
+	for {
+		_ = conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+		n, src, err := conn.ReadFromUDP(buf)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			continue
+		}
+		onPacket(buf[:n], src)
+	}
+}
+
+func activeIPv4Interfaces() []net.Interface {
+	all, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var out []net.Interface
+	for _, ifi := range all {
+		if ifi.Flags&net.FlagUp == 0 || ifi.Flags&net.FlagLoopback != 0 || ifi.Flags&net.FlagMulticast == 0 {
+			continue
+		}
+		addrs, err := ifi.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			if ipn, ok := a.(*net.IPNet); ok && ipn.IP.To4() != nil {
+				out = append(out, ifi)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// broadcastDiscoveryPacket sends pkt both to mDNS multicast (224.0.0.251:5353) and to each
+// active IPv4 subnet broadcast address on UDP 53317.
+func broadcastDiscoveryPacket(pkt []byte, mdnsAddr *net.UDPAddr) {
+	if len(pkt) == 0 {
+		return
+	}
+	for _, ifi := range activeIPv4Interfaces() {
+		addrs, err := ifi.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipn, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip4 := ipn.IP.To4()
+			if ip4 == nil || ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+				continue // skip CGNAT/Tailscale tunnel interfaces for LAN broadcast
+			}
+			laddr := &net.UDPAddr{IP: ip4, Port: 0}
+			c, err := net.ListenUDP("udp4", laddr)
+			if err != nil {
+				continue
+			}
+			if mdnsAddr != nil {
+				_, _ = c.WriteToUDP(pkt, mdnsAddr)
+			}
+			// Compute IPv4 subnet broadcast address (ip | ^mask)
+			if len(ipn.Mask) == 4 {
+				bcast := make(net.IP, 4)
+				for i := 0; i < 4; i++ {
+					bcast[i] = ip4[i] | ^ipn.Mask[i]
+				}
+				_, _ = c.WriteToUDP(pkt, &net.UDPAddr{IP: bcast, Port: lanBeaconPort})
+			}
+			_, _ = c.WriteToUDP(pkt, &net.UDPAddr{IP: net.IPv4bcast, Port: lanBeaconPort})
+			_ = c.Close()
+		}
+	}
 }
 
 func appendDNSName(dst []byte, name string) []byte {
@@ -490,7 +576,8 @@ func parseTXTRecord(b []byte) map[string]string {
 // --- Tier 2: Tailnet LocalAPI Discovery ---
 
 type tailscaleStatus struct {
-	Peer map[string]struct {
+	BackendState string `json:"BackendState"`
+	Peer         map[string]struct {
 		ID           string   `json:"ID"`
 		HostName     string   `json:"HostName"`
 		DNSName      string   `json:"DNSName"`
@@ -558,6 +645,9 @@ func discoverTailnetCLI(ctx context.Context, defaultPort int) ([]Peer, error) {
 }
 
 func tailscaleStatusToPeers(st tailscaleStatus, defaultPort int) []Peer {
+	if st.BackendState != "" && st.BackendState != "Running" {
+		return nil
+	}
 	type candidate struct {
 		fallbackID string
 		name       string
@@ -598,7 +688,7 @@ func tailscaleStatusToPeers(st tailscaleStatus, defaultPort int) []Peer {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			info, ok := probeMeshSendPeer(c.addr, 600*time.Millisecond)
+			info, ok := probeMeshSendPeer(c.addr, 2*time.Second)
 			if !ok {
 				return
 			}
