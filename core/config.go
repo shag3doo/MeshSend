@@ -29,6 +29,7 @@ type Config struct {
 	AllowList         []string `json:"allow_list,omitempty"`
 	TailscaledSocket string   `json:"tailscaled_socket,omitempty"`
 	AutoAccept       bool     `json:"auto_accept"`
+	CertFP           string   `json:"-"` // Ephemeral runtime TLS cert SHA-256 fingerprint (not persisted)
 }
 
 // DefaultConfigPath resolves the platform-appropriate config file path.

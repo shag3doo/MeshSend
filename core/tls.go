@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
+	"errors"
 	"math/big"
 	"net"
 	"time"
@@ -55,11 +56,31 @@ func GenerateEphemeralTLSConfig() (*tls.Config, string, error) {
 }
 
 // ClientTLSConfig returns a TLS 1.3 client config for MeshSend's ephemeral LAN certs.
-// ponytail: InsecureSkipVerify trusts self-signed LAN certs; upgrade to fingerprint pinning
-// via mDNS TXT record or SAS/PIN verification before exposing outside trusted LANs.
+// If expectedFP (SHA-256 hex of leaf DER cert) is non-empty, it pins the server certificate
+// to prevent LAN MitM attacks.
 func ClientTLSConfig() *tls.Config {
-	return &tls.Config{
+	return ClientTLSConfigWithPin("")
+}
+
+// ClientTLSConfigWithPin returns a TLS 1.3 client config that verifies the peer's
+// leaf certificate SHA-256 fingerprint when expectedFP is non-empty.
+func ClientTLSConfigWithPin(expectedFP string) *tls.Config {
+	cfg := &tls.Config{
 		MinVersion:         tls.VersionTLS13,
-		InsecureSkipVerify: true, //nolint:gosec
+		InsecureSkipVerify: true, //nolint:gosec // ephemeral self-signed certs verified via VerifyPeerCertificate when pinned
 	}
+	if expectedFP != "" {
+		want := expectedFP
+		cfg.VerifyPeerCertificate = func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			if len(rawCerts) == 0 {
+				return errors.New("peer presented no TLS certificate")
+			}
+			sum := sha256.Sum256(rawCerts[0])
+			if hex.EncodeToString(sum[:]) != want {
+				return errors.New("TLS certificate fingerprint mismatch")
+			}
+			return nil
+		}
+	}
+	return cfg
 }

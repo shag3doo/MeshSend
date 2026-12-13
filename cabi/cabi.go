@@ -78,8 +78,12 @@ func meshsend_start(configPath *C.char, enableTailcat C.int) *C.char {
 	srv = core.NewServer(cfg, func(req core.OfferRequest) (bool, string) {
 		return true, ""
 	})
+	const maxQueuedEvents = 200
 	srv.SetTextHandler(func(senderName, text string) {
 		rxTextMu.Lock()
+		if len(rxTexts) >= maxQueuedEvents {
+			rxTexts = rxTexts[1:]
+		}
 		rxTexts = append(rxTexts, receivedText{
 			ID:         core.NewUUIDv4(),
 			Sender:     senderName,
@@ -90,6 +94,9 @@ func meshsend_start(configPath *C.char, enableTailcat C.int) *C.char {
 	})
 	srv.SetFileEventHandler(func(ev core.FileReceiveEvent) {
 		rxFileMu.Lock()
+		if len(rxFileEvents) >= maxQueuedEvents {
+			rxFileEvents = rxFileEvents[1:]
+		}
 		rxFileEvents = append(rxFileEvents, ev)
 		rxFileMu.Unlock()
 	})

@@ -22,11 +22,11 @@ if ([string]::IsNullOrEmpty($UserPath)) {
     [Environment]::SetEnvironmentVariable("Path", "$UserPath;$InstallDir", "User")
 }
 
-# Register Explorer right-click "Send with MeshSend" context menu (HKCU, no admin needed)
+# Register Explorer right-click "Send with MeshSend" context menu (HKCU, no admin needed, no cmd.exe shell interpolation)
 $RegBase = "HKCU:\Software\Classes\*\shell\MeshSend"
 New-Item -Path "$RegBase\command" -Force | Out-Null
 Set-ItemProperty -Path $RegBase -Name "(Default)" -Value "Send with MeshSend"
-Set-ItemProperty -Path "$RegBase\command" -Name "(Default)" -Value "cmd.exe /k `"`"$TargetExe`" peers && set /p target=Target peer/IP: && `"$TargetExe`" send --to %target% `"%1`"`""
+Set-ItemProperty -Path "$RegBase\command" -Name "(Default)" -Value "`"$TargetExe`" send-prompt `"%1`""
 
 Write-Host ""
 Write-Host "MeshSend installed to: $InstallDir" -ForegroundColor Green

@@ -47,9 +47,10 @@ func (r RouteKind) Priority() int {
 
 // Endpoint is a concrete reachable route to a peer.
 type Endpoint struct {
-	Kind  RouteKind `json:"kind"`
-	Addr  string    `json:"addr"`
-	Wired bool      `json:"wired,omitempty"`
+	Kind   RouteKind `json:"kind"`
+	Addr   string    `json:"addr"`
+	Wired  bool      `json:"wired,omitempty"`
+	CertFP string    `json:"cert_fp,omitempty"`
 }
 
 // Peer represents a deduplicated MeshSend device across all discovery tiers.
@@ -57,6 +58,7 @@ type Peer struct {
 	DeviceID    string     `json:"device_id"`
 	DisplayName string     `json:"display_name"`
 	Wired       bool       `json:"wired,omitempty"`
+	CertFP      string     `json:"cert_fp,omitempty"`
 	TailcatAddr string     `json:"tailcat_addr,omitempty"`
 	Endpoints   []Endpoint `json:"endpoints"`
 	LastSeen    time.Time  `json:"last_seen"`
@@ -129,6 +131,14 @@ func (r *PeerRegistry) Upsert(p Peer) {
 		cp.Endpoints = append([]Endpoint(nil), p.Endpoints...)
 		r.peers[p.DeviceID] = &cp
 		return
+	}
+	// Anti-spoofing: if we already pinned a TLS cert fingerprint for this DeviceID,
+	// ignore conflicting beacons claiming the same DeviceID with a different fingerprint.
+	if existing.CertFP != "" && p.CertFP != "" && existing.CertFP != p.CertFP {
+		return
+	}
+	if existing.CertFP == "" && p.CertFP != "" {
+		existing.CertFP = p.CertFP
 	}
 	if p.DisplayName != "" {
 		existing.DisplayName = p.DisplayName
@@ -219,10 +229,8 @@ const (
 )
 
 // EncodeMDNSAnnouncement builds a minimal RFC 6762 mDNS DNS-SD response packet
-// carrying TXT metadata (id, name, port, wired, tc) for _meshsend._tcp.local.
-// ponytail: minimal TXT-only mDNS packet (no SRV/A/compression); sufficient for MeshSend-to-MeshSend
-// LAN discovery and zero-dependency builds; upgrade to full DNS-SD (e.g. grandcat/zeroconf) if needed
-// for third-party Bonjour browsers.
+// carrying TXT metadata (id, name, port, wired, fp) for _meshsend._tcp.local.
+// Security: tailcat_addr is intentionally NOT broadcast on LAN (shared out-of-band via QR only).
 func EncodeMDNSAnnouncement(cfg *Config) []byte {
 	kvs := []string{
 		"id=" + cfg.DeviceID,
@@ -234,8 +242,8 @@ func EncodeMDNSAnnouncement(cfg *Config) []byte {
 	} else {
 		kvs = append(kvs, "wired=0")
 	}
-	if cfg.TailcatAddr != "" {
-		kvs = append(kvs, "tc="+cfg.TailcatAddr)
+	if cfg.CertFP != "" {
+		kvs = append(kvs, "fp="+cfg.CertFP)
 	}
 
 	var rdata []byte
@@ -306,24 +314,20 @@ func DecodeMDNSAnnouncement(pkt []byte, senderIP net.IP) (*Peer, error) {
 			port = DefaultPort
 		}
 		wired := fields["wired"] == "1"
+		fp := fields["fp"]
 		peer := &Peer{
 			DeviceID:    id,
 			DisplayName: fields["name"],
 			Wired:       wired,
-			TailcatAddr: fields["tc"],
+			CertFP:      fp,
 			LastSeen:    time.Now(),
 		}
 		if senderIP != nil {
 			peer.Endpoints = append(peer.Endpoints, Endpoint{
-				Kind:  RouteLAN,
-				Addr:  net.JoinHostPort(senderIP.String(), strconv.Itoa(port)),
-				Wired: wired,
-			})
-		}
-		if peer.TailcatAddr != "" {
-			peer.Endpoints = append(peer.Endpoints, Endpoint{
-				Kind: RouteTailcatP2P,
-				Addr: peer.TailcatAddr,
+				Kind:   RouteLAN,
+				Addr:   net.JoinHostPort(senderIP.String(), strconv.Itoa(port)),
+				Wired:  wired,
+				CertFP: fp,
 			})
 		}
 		return peer, nil

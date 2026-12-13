@@ -54,6 +54,8 @@ func run(args []string) error {
 		return cmdPeers(cfgPath, rest)
 	case "send":
 		return cmdSend(cfgPath, rest)
+	case "send-prompt":
+		return cmdSendPrompt(cfgPath, rest)
 	case "genkey":
 		return cmdGenkey(cfgPath)
 	case "config":
@@ -318,6 +320,32 @@ func cmdSend(cfgPath string, args []string) error {
 	}
 	fmt.Println("\nTransfer complete.")
 	return nil
+}
+
+// cmdSendPrompt is invoked safely by OS file-context menus without shell interpolation.
+func cmdSendPrompt(cfgPath string, args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: meshsend send-prompt <file> [file...]")
+	}
+	_ = cmdPeers(cfgPath, nil)
+	fmt.Print("\nEnter target peer name, IP, or Tailcat URI: ")
+	reader := bufio.NewReader(os.Stdin)
+	line, err := reader.ReadString('\n')
+	if err != nil && len(line) == 0 {
+		return err
+	}
+	target := strings.TrimSpace(line)
+	if target == "" {
+		return errors.New("cancelled: no target entered")
+	}
+	sendArgs := append([]string{"--to", target}, args...)
+	err = cmdSend(cfgPath, sendArgs)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+	}
+	fmt.Print("Press Enter to close...")
+	_, _ = reader.ReadString('\n')
+	return err
 }
 
 func needsMDNSLookup(targets []string, reg *core.PeerRegistry) bool {

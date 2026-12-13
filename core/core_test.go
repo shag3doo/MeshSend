@@ -86,6 +86,7 @@ func TestMDNSRoundTrip(t *testing.T) {
 		ListenPort:  53317,
 		Wired:       true,
 		TailcatAddr: "tcabc123",
+		CertFP:      "abcdef0123456789",
 	}
 	pkt := EncodeMDNSAnnouncement(cfg)
 	peer, err := DecodeMDNSAnnouncement(pkt, net.ParseIP("192.168.1.42"))
@@ -94,6 +95,12 @@ func TestMDNSRoundTrip(t *testing.T) {
 	}
 	if peer.DeviceID != cfg.DeviceID || peer.DisplayName != cfg.DisplayName || !peer.Wired {
 		t.Fatalf("unexpected decoded peer: %+v", peer)
+	}
+	if peer.TailcatAddr != "" {
+		t.Fatalf("security: tailcat_addr must NOT be broadcast in mDNS, got %q", peer.TailcatAddr)
+	}
+	if peer.CertFP != cfg.CertFP {
+		t.Fatalf("expected CertFP %q, got %q", cfg.CertFP, peer.CertFP)
 	}
 	best, ok := peer.BestEndpoint()
 	if !ok || best.Kind != RouteLAN || best.Addr != "192.168.1.42:53317" {
@@ -201,6 +208,38 @@ func TestTransferModesEndToEnd(t *testing.T) {
 		got, err := os.ReadFile(filepath.Join(outDir, "payload.bin"))
 		if err != nil || !bytes.Equal(got, payload) {
 			t.Fatalf("received file mismatch: err=%v", err)
+		}
+		// Sending same filename again must NOT overwrite payload.bin; it creates "payload (1).bin".
+		if err := SendFiles(context.Background(), senderCfg, []string{srcFile}, []Peer{peer}, SendOptions{PIN: "4242"}); err != nil {
+			t.Fatalf("second direct send failed: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(outDir, "payload (1).bin")); err != nil {
+			t.Fatalf("expected non-overwriting copy payload (1).bin: %v", err)
+		}
+	})
+
+	t.Run("SecurityHardening", func(t *testing.T) {
+		srv, peer, _ := startNode("rx-sec", "7777")
+
+		// 1. TLS cert fingerprint pinning rejects mismatched fingerprint
+		badPinPeer := peer
+		badPinPeer.Endpoints = []Endpoint{{Kind: RouteLAN, Addr: peer.Endpoints[0].Addr, CertFP: "deadbeef"}}
+		if err := SendText(context.Background(), senderCfg, "mitm test", []Peer{badPinPeer}, SendOptions{PIN: "7777"}); err == nil {
+			t.Fatal("expected TLS fingerprint mismatch error")
+		}
+
+		// 2. SSRF target validation rejects link-local metadata IP
+		if srv.isAllowedPeerTarget("169.254.169.254:80") {
+			t.Fatal("expected link-local metadata IP to be rejected")
+		}
+
+		// 3. PIN brute-force rate-limiting locks out after maxPINFailures
+		for i := 0; i < maxPINFailures; i++ {
+			_ = SendText(context.Background(), senderCfg, "guess", []Peer{peer}, SendOptions{PIN: "0000"})
+		}
+		// Even the correct PIN must now be rate-limited during cooldown
+		if err := SendText(context.Background(), senderCfg, "after lockout", []Peer{peer}, SendOptions{PIN: "7777"}); err == nil {
+			t.Fatal("expected PIN lockout after repeated failures")
 		}
 	})
 

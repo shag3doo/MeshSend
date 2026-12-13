@@ -44,14 +44,25 @@ type OfferRequest struct {
 	TotalChunks  int            `json:"total_chunks,omitempty"`
 	RelayTargets []string       `json:"relay_targets,omitempty"`
 	SwapPeers    []string       `json:"swap_peers,omitempty"`
+	SwapToken    string         `json:"swap_token,omitempty"`
 }
 
 // OfferResponse is returned by POST /v1/offer.
 type OfferResponse struct {
 	Accepted   bool   `json:"accepted"`
 	Reason     string `json:"reason,omitempty"`
+	Token      string `json:"token,omitempty"`
 	HaveChunks []int  `json:"have_chunks,omitempty"`
 }
+
+const (
+	// MaxChunkSize caps per-chunk RAM buffering (total file size remains unlimited).
+	MaxChunkSize     int64 = 16 * 1024 * 1024 // 16 MB per chunk
+	maxPINFailures         = 5
+	pinLockoutWindow       = 60 * time.Second
+	sessionIdleTTL         = time.Hour
+	tokenHeaderName        = "X-MeshSend-Token"
+)
 
 // Progress reports transfer progress to CLI or FFI callbacks.
 type Progress struct {
@@ -82,25 +93,34 @@ type OfferHandler func(OfferRequest) (bool, string)
 type rxSession struct {
 	mu          sync.Mutex
 	offer       OfferRequest
+	token       string
 	stagingDir  string
 	have        map[int]bool
 	chunkHashes map[int]string
 	assembled   bool
 	finalPaths  []string
+	lastActive  time.Time
+}
+
+type pinAttemptState struct {
+	failures    int
+	lockedUntil time.Time
 }
 
 // Server is the MeshSend HTTP/1.1 + ephemeral TLS chunk receiver/relay server.
 type Server struct {
-	cfg         *Config
-	onOffer     OfferHandler
-	onText      func(senderName, text string)
-	onFileEvent func(FileReceiveEvent)
-	httpSrv     *http.Server
-	ln          net.Listener
-	tcSrv       io.Closer
-	certFP      string
-	mu          sync.Mutex
-	sessions    map[string]*rxSession
+	cfg           *Config
+	onOffer       OfferHandler
+	onText        func(senderName, text string)
+	onFileEvent   func(FileReceiveEvent)
+	httpSrv       *http.Server
+	ln            net.Listener
+	tcSrv         io.Closer
+	certFP        string
+	allowLoopback bool
+	mu            sync.Mutex
+	sessions      map[string]*rxSession
+	pinAttempts   map[string]*pinAttemptState
 }
 
 // SetTextHandler registers a callback invoked when an accepted text offer arrives.
@@ -129,9 +149,10 @@ func (s *Server) emitFileEvent(ev FileReceiveEvent) {
 // NewServer creates a Server bound to cfg.
 func NewServer(cfg *Config, onOffer OfferHandler) *Server {
 	s := &Server{
-		cfg:      cfg,
-		onOffer:  onOffer,
-		sessions: make(map[string]*rxSession),
+		cfg:         cfg,
+		onOffer:     onOffer,
+		sessions:    make(map[string]*rxSession),
+		pinAttempts: make(map[string]*pinAttemptState),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/info", s.handleInfo)
@@ -158,6 +179,12 @@ func (s *Server) Start(addr string) (string, error) {
 		return "", err
 	}
 	s.certFP = fp
+	s.cfg.CertFP = fp
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			s.allowLoopback = true
+		}
+	}
 	s.ln = tls.NewListener(ln, tlsCfg)
 	go func() {
 		_ = s.httpSrv.Serve(s.ln)
@@ -205,11 +232,12 @@ func (s *Server) Close(ctx context.Context) error {
 }
 
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
+	// Security: tailcat_addr is intentionally excluded from unauthenticated /v1/info.
 	writeJSON(w, http.StatusOK, map[string]any{
 		"device_id":    s.cfg.DeviceID,
 		"display_name": s.cfg.DisplayName,
 		"wired":        s.cfg.Wired,
-		"tailcat_addr": s.cfg.TailcatAddr,
+		"cert_fp":      s.certFP,
 		"pin_required": s.cfg.PIN != "",
 	})
 }
@@ -224,13 +252,34 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, OfferResponse{Accepted: false, Reason: "missing required offer fields"})
 		return
 	}
-	if len(req.Files) > 0 && req.ChunkSize <= 0 {
-		writeJSON(w, http.StatusBadRequest, OfferResponse{Accepted: false, Reason: "missing chunk_size"})
+	if len(req.Files) > 0 && (req.ChunkSize <= 0 || req.ChunkSize > MaxChunkSize) {
+		writeJSON(w, http.StatusBadRequest, OfferResponse{Accepted: false, Reason: "invalid chunk_size"})
 		return
 	}
-	if s.cfg.PIN != "" && subtle.ConstantTimeCompare([]byte(req.PIN), []byte(s.cfg.PIN)) != 1 {
-		writeJSON(w, http.StatusForbidden, OfferResponse{Accepted: false, Reason: "invalid PIN"})
-		return
+	if s.cfg.PIN != "" {
+		ip := remoteIP(r.RemoteAddr)
+		if s.isPINLocked(ip) {
+			writeJSON(w, http.StatusTooManyRequests, OfferResponse{Accepted: false, Reason: "too many invalid PIN attempts; try again later"})
+			return
+		}
+		if subtle.ConstantTimeCompare([]byte(req.PIN), []byte(s.cfg.PIN)) != 1 {
+			s.recordPINFailure(ip)
+			writeJSON(w, http.StatusForbidden, OfferResponse{Accepted: false, Reason: "invalid PIN"})
+			return
+		}
+		s.resetPINFailures(ip)
+	}
+	for _, target := range req.SwapPeers {
+		if !s.isAllowedPeerTarget(target) {
+			writeJSON(w, http.StatusBadRequest, OfferResponse{Accepted: false, Reason: "invalid swap peer target"})
+			return
+		}
+	}
+	for _, target := range req.RelayTargets {
+		if !s.isAllowedPeerTarget(target) {
+			writeJSON(w, http.StatusBadRequest, OfferResponse{Accepted: false, Reason: "invalid relay target"})
+			return
+		}
 	}
 	for _, f := range req.Files {
 		if _, err := sanitizeFileName(f.Name); err != nil {
@@ -269,16 +318,19 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 	for idx := range sess.have {
 		have = append(have, idx)
 	}
+	token := sess.token
+	sess.lastActive = time.Now()
 	sess.mu.Unlock()
 
 	s.emitFileEvent(buildFileReceiveEvent(req, "receiving", len(have), nil))
 
-	writeJSON(w, http.StatusOK, OfferResponse{Accepted: true, HaveChunks: have})
+	writeJSON(w, http.StatusOK, OfferResponse{Accepted: true, Token: token, HaveChunks: have})
 }
 
 func (s *Server) getOrCreateSession(req OfferRequest) (*rxSession, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.pruneIdleSessionsLocked()
 	if existing, ok := s.sessions[req.SessionID]; ok {
 		return existing, nil
 	}
@@ -309,12 +361,111 @@ func (s *Server) getOrCreateSession(req OfferRequest) (*rxSession, error) {
 	}
 	sess := &rxSession{
 		offer:       req,
+		token:       NewUUIDv4(),
 		stagingDir:  stagingDir,
 		have:        have,
 		chunkHashes: hashes,
+		lastActive:  time.Now(),
 	}
 	s.sessions[req.SessionID] = sess
 	return sess, nil
+}
+
+func (s *Server) pruneIdleSessionsLocked() {
+	cutoff := time.Now().Add(-sessionIdleTTL)
+	for id, sess := range s.sessions {
+		sess.mu.Lock()
+		stale := sess.lastActive.Before(cutoff)
+		dir := sess.stagingDir
+		sess.mu.Unlock()
+		if stale {
+			_ = os.RemoveAll(dir)
+			delete(s.sessions, id)
+		}
+	}
+}
+
+func (s *Server) authorizeSession(r *http.Request, sess *rxSession, allowSwapToken bool) bool {
+	got := r.Header.Get(tokenHeaderName)
+	if got == "" {
+		return false
+	}
+	if subtle.ConstantTimeCompare([]byte(got), []byte(sess.token)) == 1 {
+		return true
+	}
+	if allowSwapToken && sess.offer.SwapToken != "" &&
+		subtle.ConstantTimeCompare([]byte(got), []byte(sess.offer.SwapToken)) == 1 {
+		return true
+	}
+	return false
+}
+
+func (s *Server) isPINLocked(ip string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, ok := s.pinAttempts[ip]
+	if !ok {
+		return false
+	}
+	if time.Now().After(st.lockedUntil) && st.failures >= maxPINFailures {
+		delete(s.pinAttempts, ip)
+		return false
+	}
+	return !st.lockedUntil.IsZero() && time.Now().Before(st.lockedUntil)
+}
+
+func (s *Server) recordPINFailure(ip string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, ok := s.pinAttempts[ip]
+	if !ok {
+		st = &pinAttemptState{}
+		s.pinAttempts[ip] = st
+	}
+	st.failures++
+	if st.failures >= maxPINFailures {
+		st.lockedUntil = time.Now().Add(pinLockoutWindow)
+	}
+}
+
+func (s *Server) resetPINFailures(ip string) {
+	s.mu.Lock()
+	delete(s.pinAttempts, ip)
+	s.mu.Unlock()
+}
+
+// isAllowedPeerTarget rejects SSRF targets (link-local/metadata, multicast, unspecified,
+// and loopback unless the server itself is bound to loopback for local tests).
+func (s *Server) isAllowedPeerTarget(raw string) bool {
+	if _, ok := ParseTailcatURI(raw); ok {
+		return true
+	}
+	host, portStr, err := net.SplitHostPort(raw)
+	if err != nil || host == "" {
+		return false
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return false
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false // require concrete IP (prevents DNS rebinding SSRF)
+	}
+	if ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+		return false
+	}
+	if ip.IsLoopback() && !s.allowLoopback {
+		return false
+	}
+	return true
+}
+
+func remoteIP(remoteAddr string) string {
+	if host, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		return host
+	}
+	return remoteAddr
 }
 
 func (s *Server) handlePutChunk(w http.ResponseWriter, r *http.Request) {
@@ -327,6 +478,10 @@ func (s *Server) handlePutChunk(w http.ResponseWriter, r *http.Request) {
 	sess := s.getSession(sessID)
 	if sess == nil {
 		http.Error(w, "unknown session", http.StatusNotFound)
+		return
+	}
+	if !s.authorizeSession(r, sess, false) {
+		http.Error(w, "unauthorized session token", http.StatusUnauthorized)
 		return
 	}
 	expectedHash, ok := sess.chunkHashes[idx]
@@ -365,6 +520,10 @@ func (s *Server) handleGetChunk(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown session", http.StatusNotFound)
 		return
 	}
+	if !s.authorizeSession(r, sess, true) {
+		http.Error(w, "unauthorized session token", http.StatusUnauthorized)
+		return
+	}
 	p := filepath.Join(sess.stagingDir, fmt.Sprintf("chunk-%d", idx))
 	data, err := os.ReadFile(p)
 	if err != nil {
@@ -381,6 +540,10 @@ func (s *Server) handleSwap(w http.ResponseWriter, r *http.Request) {
 	sess := s.getSession(r.PathValue("session"))
 	if sess == nil {
 		http.Error(w, "unknown session", http.StatusNotFound)
+		return
+	}
+	if !s.authorizeSession(r, sess, false) {
+		http.Error(w, "unauthorized session token", http.StatusUnauthorized)
 		return
 	}
 	nPeers := len(sess.offer.SwapPeers)
@@ -413,13 +576,16 @@ func (s *Server) handleSwap(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		if sess.offer.SwapToken != "" {
+			req.Header.Set(tokenHeaderName, sess.offer.SwapToken)
+		}
 		resp, err := peerC.client.Do(req)
 		if err != nil {
 			peerC.Close()
 			http.Error(w, fmt.Sprintf("swap fetch %d from %s: %v", idx, owner, err), http.StatusBadGateway)
 			return
 		}
-		data, readErr := io.ReadAll(resp.Body)
+		data, readErr := io.ReadAll(io.LimitReader(resp.Body, sess.offer.ChunkSize+1024))
 		resp.Body.Close()
 		peerC.Close()
 		if readErr != nil || resp.StatusCode != http.StatusOK {
@@ -443,6 +609,10 @@ func (s *Server) handleRelay(w http.ResponseWriter, r *http.Request) {
 	sess := s.getSession(r.PathValue("session"))
 	if sess == nil {
 		http.Error(w, "unknown session", http.StatusNotFound)
+		return
+	}
+	if !s.authorizeSession(r, sess, false) {
+		http.Error(w, "unauthorized session token", http.StatusUnauthorized)
 		return
 	}
 	sess.mu.Lock()
@@ -540,7 +710,7 @@ func (s *Server) assembleSessionLocked(sess *rxSession) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		dstPath := filepath.Join(s.cfg.OutputDir, name)
+		dstPath := uniqueFilePath(s.cfg.OutputDir, name)
 		tmpPath := dstPath + ".meshsend.tmp"
 		out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 		if err != nil {
@@ -752,6 +922,9 @@ func sendHubRelay(ctx context.Context, cfg *Config, offer OfferRequest, filePath
 	if err != nil {
 		return err
 	}
+	if hubConn.token != "" {
+		req.Header.Set(tokenHeaderName, hubConn.token)
+	}
 	r, err := hubConn.client.Do(req)
 	if err != nil {
 		return fmt.Errorf("trigger hub relay: %w", err)
@@ -775,6 +948,7 @@ func sendStripeAndSwap(ctx context.Context, cfg *Config, offer OfferRequest, fil
 		addrs[i] = ep.Addr
 	}
 	offer.SwapPeers = addrs
+	offer.SwapToken = NewUUIDv4()
 
 	// Send offer to all peers.
 	conns := make([]*peerConn, len(targets))
@@ -832,6 +1006,9 @@ func sendStripeAndSwap(ctx context.Context, cfg *Config, offer OfferRequest, fil
 				errCh2 <- err
 				return
 			}
+			if conn.token != "" {
+				req.Header.Set(tokenHeaderName, conn.token)
+			}
 			resp, err := conn.client.Do(req)
 			if err != nil {
 				errCh2 <- fmt.Errorf("swap %s: %w", conn.label, err)
@@ -856,6 +1033,7 @@ type peerConn struct {
 	client  *http.Client
 	baseURL string
 	label   string
+	token   string
 	closeFn func() error
 }
 
@@ -879,7 +1057,7 @@ func openPeerConn(ep Endpoint, cfg *Config) (*peerConn, error) {
 		}, nil
 	}
 	return &peerConn{
-		client:  newMeshHTTPClient(),
+		client:  newMeshHTTPClientWithPin(ep.CertFP),
 		baseURL: "https://" + ep.Addr,
 		label:   ep.Addr,
 	}, nil
@@ -927,6 +1105,7 @@ func dialAndOffer(ctx context.Context, cfg *Config, peer Peer, offer OfferReques
 			conn.Close()
 			return nil, out, fmt.Errorf("offer rejected: %s", out.Reason)
 		}
+		conn.token = out.Token
 		return conn, out, nil
 	}
 	return nil, OfferResponse{}, fmt.Errorf("all routes failed: %w", lastErr)
@@ -956,6 +1135,9 @@ func uploadChunks(ctx context.Context, conn *peerConn, offer OfferRequest, fileP
 		req, err := http.NewRequestWithContext(ctx, http.MethodPut, url, bytes.NewReader(buf))
 		if err != nil {
 			return err
+		}
+		if conn.token != "" {
+			req.Header.Set(tokenHeaderName, conn.token)
 		}
 		req.ContentLength = int64(len(buf))
 		resp, err := conn.client.Do(req)
@@ -1045,12 +1227,34 @@ func buildManifest(filePaths []string, chunkSize int64) ([]FileManifest, []chunk
 }
 
 func newMeshHTTPClient() *http.Client {
+	return newMeshHTTPClientWithPin("")
+}
+
+func newMeshHTTPClientWithPin(expectedFP string) *http.Client {
 	return &http.Client{
 		Transport: &http.Transport{
-			TLSClientConfig: ClientTLSConfig(),
+			TLSClientConfig: ClientTLSConfigWithPin(expectedFP),
 		},
 		Timeout: 5 * time.Minute,
 	}
+}
+
+// uniqueFilePath returns dir/name if unused, otherwise dir/stem (1).ext, dir/stem (2).ext, etc.
+// Prevents silently overwriting existing files in the download folder.
+func uniqueFilePath(dir, name string) string {
+	candidate := filepath.Join(dir, name)
+	if _, err := os.Stat(candidate); errors.Is(err, os.ErrNotExist) {
+		return candidate
+	}
+	ext := filepath.Ext(name)
+	stem := strings.TrimSuffix(name, ext)
+	for i := 1; i < 10000; i++ {
+		alt := filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, i, ext))
+		if _, err := os.Stat(alt); errors.Is(err, os.ErrNotExist) {
+			return alt
+		}
+	}
+	return filepath.Join(dir, fmt.Sprintf("%s-%s%s", stem, NewUUIDv4()[:8], ext))
 }
 
 func sha256Hex(b []byte) string {

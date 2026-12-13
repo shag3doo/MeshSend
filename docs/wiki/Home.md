@@ -53,7 +53,13 @@ No. On Wi-Fi and direct connections, files travel directly between your devices.
 Yes — click the **folder icon** or **Settings (⚙)** in the top bar to pick any folder. By default, MeshSend uses your computer's **Downloads** folder.
 
 **How do I stop strangers on public Wi-Fi from sending me files?**
-Open **Settings (⚙)** and set a **Receiver PIN**. Anyone sending to you will be asked for that PIN first.
+Open **Settings (⚙)** and set a **Receiver PIN**. Anyone sending to you will be asked for that PIN first, and repeated wrong guesses are automatically locked out.
+
+**Will incoming files overwrite my existing downloads?**
+Never — if a file with the same name already exists in your Downloads folder, MeshSend automatically saves the new file as `filename (1).ext` so nothing is lost.
+
+**Is my remote QR link safe on public Wi-Fi?**
+Yes — your remote `meshsend://tc...` link is never broadcast over Wi-Fi. It is only shared when you explicitly show your QR code or copy the link.
 
 **Why does Windows or macOS show a security warning on first launch?**
 MeshSend is an independent open-source project and is currently in the process of obtaining code-signing certificates. On Windows, click **More info → Run anyway**; on macOS, right-click the app and choose **Open**.

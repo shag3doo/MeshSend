@@ -2,7 +2,7 @@
 ; Compile on Windows with: iscc deploy\windows\meshsend.iss
 
 #define MyAppName "MeshSend"
-#define MyAppVersion "0.1.7"
+#define MyAppVersion "0.1.8"
 #define MyAppPublisher "MeshSend"
 #define MyAppExeName "meshsend_app.exe"
 
@@ -39,9 +39,9 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 
 [Registry]
-; Explorer right-click file context menu -> launches meshsend send
+; Explorer right-click file context menu -> launches meshsend send-prompt directly (no cmd.exe shell interpolation)
 Root: HKCU; Subkey: "Software\Classes\*\shell\MeshSend"; ValueType: string; ValueName: ""; ValueData: "Send with MeshSend"; Tasks: contextmenu; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\*\shell\MeshSend\command"; ValueType: string; ValueName: ""; ValueData: "cmd.exe /k """"{app}\meshsend.exe"" peers && set /p target=Enter peer name or IP: && ""{app}\meshsend.exe"" send --to %target% ""%1"""""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\*\shell\MeshSend\command"; ValueType: string; ValueName: ""; ValueData: """{app}\meshsend.exe"" send-prompt ""%1"""; Tasks: contextmenu
 
 [Code]
 procedure CurStepChanged(CurStep: TSetupStep);
