@@ -6,10 +6,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'ffi/meshsend_bridge.dart';
+import 'updater.dart';
 import 'widgets/qr_sheet.dart';
 
 const _buyMeACoffeeUrl = 'https://buymeacoffee.com/karlbasaong';
-const _appVersion = '0.1.10';
+const _appVersion = '0.1.11';
 
 void main() {
   runApp(const MeshSendApp());
@@ -59,6 +60,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
   TransferProgress? _progress;
   bool _sending = false;
+  UpdateInfo? _availableUpdate;
+  bool _updating = false;
+  double? _updateProgress;
   Timer? _pollTimer;
   StreamSubscription<TransferProgress>? _progressSub;
 
@@ -66,6 +70,61 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _initCore();
+    _checkUpdatesSilently();
+  }
+
+  Future<void> _checkUpdatesSilently({bool notifyIfCurrent = false}) async {
+    try {
+      final info = await checkForUpdate(_appVersion);
+      if (!mounted) return;
+      if (info != null) {
+        setState(() => _availableUpdate = info);
+      } else if (notifyIfCurrent) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('MeshSend is up to date (v$_appVersion)')),
+        );
+      }
+    } catch (_) {
+      if (notifyIfCurrent && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not reach GitHub to check for updates')),
+        );
+      }
+    }
+  }
+
+  Future<void> _applyUpdate() async {
+    final info = _availableUpdate;
+    if (info == null || _updating) return;
+    setState(() {
+      _updating = true;
+      _updateProgress = 0;
+    });
+    try {
+      final msg = await downloadAndApplyUpdate(
+        info,
+        onProgress: (f) {
+          if (mounted) setState(() => _updateProgress = f);
+        },
+      );
+      if (mounted) {
+        setState(() {
+          _updating = false;
+          _updateProgress = null;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _updating = false;
+          _updateProgress = null;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Update failed: $e')),
+        );
+      }
+    }
   }
 
   void _initCore() {
@@ -176,6 +235,7 @@ class _HomeScreenState extends State<HomeScreen> {
       builder: (_) => _SettingsDialog(
         initialDir: _nodeInfo?.outputDir ?? '',
         initialPin: _nodeInfo?.pin ?? '',
+        onCheckUpdates: () => _checkUpdatesSilently(notifyIfCurrent: true),
       ),
     );
     if (res == null || !mounted) return;
@@ -421,6 +481,34 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       body: Column(
         children: [
+          if (_availableUpdate != null)
+            MaterialBanner(
+              leading: const Icon(Icons.system_update_alt),
+              content: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('MeshSend v${_availableUpdate!.version} is available'),
+                  if (_updating)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: LinearProgressIndicator(value: _updateProgress),
+                    ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: _updating
+                      ? null
+                      : () => setState(() => _availableUpdate = null),
+                  child: const Text('Later'),
+                ),
+                FilledButton(
+                  onPressed: _updating ? null : _applyUpdate,
+                  child: Text(_updating ? 'Downloading…' : 'Update'),
+                ),
+              ],
+            ),
           if (_startupError != null)
             MaterialBanner(
               content: Text('Native core error: $_startupError'),
@@ -784,8 +872,13 @@ class _RouteBadge extends StatelessWidget {
 class _SettingsDialog extends StatefulWidget {
   final String initialDir;
   final String initialPin;
+  final VoidCallback onCheckUpdates;
 
-  const _SettingsDialog({required this.initialDir, required this.initialPin});
+  const _SettingsDialog({
+    required this.initialDir,
+    required this.initialPin,
+    required this.onCheckUpdates,
+  });
 
   @override
   State<_SettingsDialog> createState() => _SettingsDialogState();
@@ -865,6 +958,14 @@ class _SettingsDialogState extends State<_SettingsDialog> {
         ),
       ),
       actions: [
+        TextButton.icon(
+          onPressed: () {
+            Navigator.pop(context);
+            widget.onCheckUpdates();
+          },
+          icon: const Icon(Icons.system_update_alt, size: 18),
+          label: const Text('Check for Updates'),
+        ),
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
         FilledButton(
           onPressed: () => Navigator.pop(
@@ -915,6 +1016,14 @@ class _PinPromptDialogState extends State<_PinPromptDialog> {
         onSubmitted: (v) => Navigator.pop(context, v.trim()),
       ),
       actions: [
+        TextButton.icon(
+          onPressed: () {
+            Navigator.pop(context);
+            widget.onCheckUpdates();
+          },
+          icon: const Icon(Icons.system_update_alt, size: 18),
+          label: const Text('Check for Updates'),
+        ),
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
         FilledButton(
           onPressed: () => Navigator.pop(context, _controller.text.trim()),
@@ -974,6 +1083,14 @@ class _SendTextDialogState extends State<_SendTextDialog> {
         ),
       ),
       actions: [
+        TextButton.icon(
+          onPressed: () {
+            Navigator.pop(context);
+            widget.onCheckUpdates();
+          },
+          icon: const Icon(Icons.system_update_alt, size: 18),
+          label: const Text('Check for Updates'),
+        ),
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
         FilledButton(
           onPressed: () => Navigator.pop(context, _controller.text),

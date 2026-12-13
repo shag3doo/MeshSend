@@ -9,16 +9,16 @@
 ## Install
 
 ### Windows (Zero Dependencies)
-1. Download **`MeshSend-Setup-0.1.10-x64.exe`** from [GitHub Releases](https://github.com/shag3doo/MeshSend/releases).
+1. Download **`MeshSend-Setup-0.1.11-x64.exe`** from [GitHub Releases](https://github.com/shag3doo/MeshSend/releases).
 2. Double-click to install the native Flutter GUI (`meshsend_app.exe`), `libmeshsend.dll`, and CLI (`meshsend.exe`), with optional Explorer right-click **"Send with MeshSend"** and `PATH` integration.
 
 ### macOS (Zero Dependencies)
-1. Download **`MeshSend-0.1.10-macOS-arm64.dmg`** from [GitHub Releases](https://github.com/shag3doo/MeshSend/releases).
+1. Download **`MeshSend-0.1.11-macOS-arm64.dmg`** from [GitHub Releases](https://github.com/shag3doo/MeshSend/releases).
 2. Open the `.dmg` and drag **MeshSend.app** into **Applications**.
 *(Or build from source: `make build` for CLI / `make run-macos` for GUI.)*
 
 ### Linux (Universal AppImage)
-1. Download **`MeshSend-0.1.10-linux-x86_64.AppImage`** from [GitHub Releases](https://github.com/shag3doo/MeshSend/releases).
+1. Download **`MeshSend-0.1.11-linux-x86_64.AppImage`** from [GitHub Releases](https://github.com/shag3doo/MeshSend/releases).
 2. Make it executable and run:
    ```bash
    chmod +x MeshSend-*.AppImage

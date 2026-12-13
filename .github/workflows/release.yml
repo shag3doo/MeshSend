@@ -48,12 +48,25 @@ jobs:
           flutter pub get
           flutter build windows --release
 
-      - name: Compile Inno Setup Installer (.exe)
+      - name: Compile Inno Setup Installer (.exe) and SHA256SUMS
         shell: pwsh
         run: |
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { $iscc = "iscc" }
           & $iscc deploy\windows\meshsend.iss
+          $lines = @()
+          foreach ($f in (Get-ChildItem dist\MeshSend-Setup-*.exe, dist\meshsend-windows-amd64.exe)) {
+            $h = (Get-FileHash -Algorithm SHA256 $f.FullName).Hash.ToLower()
+            $lines += "$h  $($f.Name)"
+          }
+          $lines | Set-Content -Encoding ascii dist\SHA256SUMS-windows.txt
+
+      - name: Extract CHANGELOG notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $ver = $env:GITHUB_REF_NAME.TrimStart('v')
+          python -c "import pathlib, re; t = pathlib.Path('CHANGELOG.md').read_text(); m = re.search(rf'(?ms)^## \[{re.escape(\"$ver\")}\].*?(?=^## \[|\Z)', t); pathlib.Path('release-notes.md').write_text(m.group(0).strip() if m else 'Release v$ver')"
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -62,14 +75,17 @@ jobs:
           path: |
             dist\MeshSend-Setup-*.exe
             dist\meshsend-windows-amd64.exe
+            dist\SHA256SUMS-windows.txt
 
       - name: Publish Windows assets to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          body_path: release-notes.md
           files: |
             dist/MeshSend-Setup-*.exe
             dist/meshsend-windows-amd64.exe
+            dist/SHA256SUMS-windows.txt
 
   build-macos:
     runs-on: macos-latest
@@ -94,6 +110,7 @@ jobs:
           mkdir -p bin dist
           CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/meshsend-darwin-arm64 ./cmd/meshsend
           MESHSEND_VERSION="${GITHUB_REF_NAME#v}" bash scripts/package.sh dmg
+          (cd dist && shasum -a 256 MeshSend-*-macOS-arm64.dmg meshsend-darwin-arm64 > SHA256SUMS-macos.txt)
 
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
@@ -102,6 +119,7 @@ jobs:
           path: |
             dist/MeshSend-*-macOS-arm64.dmg
             dist/meshsend-darwin-arm64
+            dist/SHA256SUMS-macos.txt
 
       - name: Publish macOS assets to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -110,6 +128,7 @@ jobs:
           files: |
             dist/MeshSend-*-macOS-arm64.dmg
             dist/meshsend-darwin-arm64
+            dist/SHA256SUMS-macos.txt
 
   build-linux:
     runs-on: ubuntu-latest
@@ -180,6 +199,7 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/appimagetool" "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
           chmod +x "$RUNNER_TEMP/appimagetool"
           ARCH=x86_64 "$RUNNER_TEMP/appimagetool" --appimage-extract-and-run "$APPDIR" "dist/MeshSend-${VER}-linux-x86_64.AppImage"
+          (cd dist && sha256sum MeshSend-*-linux-x86_64.AppImage meshsend-linux-amd64 > SHA256SUMS-linux.txt)
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
@@ -188,6 +208,7 @@ jobs:
           path: |
             dist/MeshSend-*-linux-x86_64.AppImage
             dist/meshsend-linux-amd64
+            dist/SHA256SUMS-linux.txt
 
       - name: Publish Linux assets to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -196,3 +217,4 @@ jobs:
           files: |
             dist/MeshSend-*-linux-x86_64.AppImage
             dist/meshsend-linux-amd64
+            dist/SHA256SUMS-linux.txt

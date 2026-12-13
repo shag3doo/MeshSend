@@ -29,17 +29,18 @@ If `cabi/cabi.go` changed, also regenerate Dart bindings before rebuilding:
 make ffigen
 ```
 
-## 2. Cutting a new public release (Windows `.exe` + macOS `.dmg`)
-Run when the user asks to publish/upload a new release (e.g. `v0.1.1`):
+## 2. Cutting a new public release (Windows `.exe` + macOS `.dmg` + Linux `.AppImage`)
+Run when the user asks to publish/upload a new release (always include a short release summary for `CHANGELOG.md` and the annotated tag):
 
 ```bash
-bash scripts/release.sh vX.Y.Z
+bash scripts/release.sh vX.Y.Z "Fix/feature summary"
 ```
 
-This tests, bumps versions in `app/pubspec.yaml`, `deploy/windows/meshsend.iss`, and `README.md`, commits, tags `vX.Y.Z`, and pushes to GitHub, triggering `.github/workflows/release.yml` to build and attach:
-- `MeshSend-Setup-X.Y.Z-x64.exe`
-- `MeshSend-X.Y.Z-macOS-arm64.dmg`
-- `meshsend-windows-amd64.exe` & `meshsend-darwin-arm64`
+This tests, updates `CHANGELOG.md` (if not already edited), bumps versions in `app/pubspec.yaml`, `app/lib/main.dart`, `deploy/windows/meshsend.iss`, and `README.md`, commits, creates an annotated tag `vX.Y.Z`, and pushes to GitHub, triggering `.github/workflows/release.yml` to build and attach:
+- `MeshSend-Setup-X.Y.Z-x64.exe` + `SHA256SUMS-windows.txt`
+- `MeshSend-X.Y.Z-macOS-arm64.dmg` + `SHA256SUMS-macos.txt`
+- `MeshSend-X.Y.Z-linux-x86_64.AppImage` + `SHA256SUMS-linux.txt`
+- Standalone CLIs for Windows, macOS, and Linux
 
 ## 3. Verifying CI release status
 Check the latest GitHub Actions workflow run after pushing a tag:
