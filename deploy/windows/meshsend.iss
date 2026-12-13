@@ -2,7 +2,7 @@
 ; Compile on Windows with: iscc deploy\windows\meshsend.iss
 
 #define MyAppName "MeshSend"
-#define MyAppVersion "0.1.0"
+#define MyAppVersion "0.1.1"
 #define MyAppPublisher "MeshSend"
 #define MyAppExeName "meshsend_app.exe"
 

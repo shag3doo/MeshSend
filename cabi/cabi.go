@@ -17,6 +17,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"strings"
 	"sync"
 	"time"
 	"unsafe"
@@ -24,12 +26,23 @@ import (
 	"github.com/meshsend/meshsend/core"
 )
 
+type receivedText struct {
+	ID         string `json:"id"`
+	Sender     string `json:"sender"`
+	Text       string `json:"text"`
+	ReceivedAt string `json:"received_at"`
+}
+
 var (
-	mu       sync.Mutex
-	cfg      *core.Config
-	registry *core.PeerRegistry
-	srv      *core.Server
-	cancelFn context.CancelFunc
+	mu          sync.Mutex
+	cfg         *core.Config
+	cfgFilePath string
+	registry    *core.PeerRegistry
+	srv         *core.Server
+	cancelFn    context.CancelFunc
+
+	rxTextMu sync.Mutex
+	rxTexts  []receivedText
 )
 
 //export meshsend_start
@@ -42,6 +55,7 @@ func meshsend_start(configPath *C.char, enableTailcat C.int) *C.char {
 			"addr":         srv.Addr(),
 			"device_id":    cfg.DeviceID,
 			"display_name": cfg.DisplayName,
+			"output_dir":   cfg.OutputDir,
 			"cert_fp":      srv.CertFingerprint(),
 			"tailcat_uri":  tailcatURIOrEmpty(cfg.TailcatAddr),
 		})
@@ -55,9 +69,20 @@ func meshsend_start(configPath *C.char, enableTailcat C.int) *C.char {
 		return cError(err)
 	}
 	cfg = loaded
+	cfgFilePath = path
 	registry = core.NewPeerRegistry()
 	srv = core.NewServer(cfg, func(req core.OfferRequest) (bool, string) {
-		return cfg.AutoAccept, "auto-accept disabled"
+		return true, ""
+	})
+	srv.SetTextHandler(func(senderName, text string) {
+		rxTextMu.Lock()
+		rxTexts = append(rxTexts, receivedText{
+			ID:         core.NewUUIDv4(),
+			Sender:     senderName,
+			Text:       text,
+			ReceivedAt: time.Now().Format(time.RFC3339),
+		})
+		rxTextMu.Unlock()
 	})
 	addr, err := srv.Start(fmt.Sprintf(":%d", cfg.ListenPort))
 	if err != nil {
@@ -84,6 +109,7 @@ func meshsend_start(configPath *C.char, enableTailcat C.int) *C.char {
 		"addr":         addr,
 		"device_id":    cfg.DeviceID,
 		"display_name": cfg.DisplayName,
+		"output_dir":   cfg.OutputDir,
 		"cert_fp":      srv.CertFingerprint(),
 		"tailcat_uri":  tailcatURIOrEmpty(cfg.TailcatAddr),
 	})
@@ -103,6 +129,39 @@ func meshsend_stop() {
 		cancel()
 		srv = nil
 	}
+}
+
+//export meshsend_set_output_dir
+func meshsend_set_output_dir(dir *C.char) *C.char {
+	mu.Lock()
+	defer mu.Unlock()
+	if cfg == nil {
+		return cError(fmt.Errorf("meshsend not started"))
+	}
+	cleanDir := strings.TrimSpace(C.GoString(dir))
+	if cleanDir == "" {
+		return cError(fmt.Errorf("download path cannot be empty"))
+	}
+	if err := os.MkdirAll(cleanDir, 0o755); err != nil {
+		return cError(err)
+	}
+	cfg.OutputDir = cleanDir
+	if err := core.SaveConfig(cfgFilePath, cfg); err != nil {
+		return cError(err)
+	}
+	return cJSON(map[string]any{"ok": true, "output_dir": cfg.OutputDir})
+}
+
+//export meshsend_poll_received_text
+func meshsend_poll_received_text() *C.char {
+	rxTextMu.Lock()
+	batch := rxTexts
+	rxTexts = nil
+	rxTextMu.Unlock()
+	if len(batch) == 0 {
+		return C.CString("[]")
+	}
+	return cJSON(batch)
 }
 
 //export meshsend_list_peers

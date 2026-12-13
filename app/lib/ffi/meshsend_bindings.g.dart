@@ -51,6 +51,27 @@ class MeshSendBindings {
   late final _meshsend_list_peers =
       _meshsend_list_peersPtr.asFunction<ffi.Pointer<ffi.Char> Function()>();
 
+  ffi.Pointer<ffi.Char> meshsend_set_output_dir(ffi.Pointer<ffi.Char> dir) {
+    return _meshsend_set_output_dir(dir);
+  }
+
+  late final _meshsend_set_output_dirPtr = _lookup<
+      ffi.NativeFunction<
+          ffi.Pointer<ffi.Char> Function(
+              ffi.Pointer<ffi.Char>)>>('meshsend_set_output_dir');
+  late final _meshsend_set_output_dir = _meshsend_set_output_dirPtr
+      .asFunction<ffi.Pointer<ffi.Char> Function(ffi.Pointer<ffi.Char>)>();
+
+  ffi.Pointer<ffi.Char> meshsend_poll_received_text() {
+    return _meshsend_poll_received_text();
+  }
+
+  late final _meshsend_poll_received_textPtr =
+      _lookup<ffi.NativeFunction<ffi.Pointer<ffi.Char> Function()>>(
+          'meshsend_poll_received_text');
+  late final _meshsend_poll_received_text = _meshsend_poll_received_textPtr
+      .asFunction<ffi.Pointer<ffi.Char> Function()>();
+
   ffi.Pointer<ffi.Char> meshsend_send(
     ffi.Pointer<ffi.Char> filesJSON,
     ffi.Pointer<ffi.Char> targetsJSON,

@@ -35,15 +35,23 @@ void main() {
         endpoints: [PeerEndpoint(kind: 'LAN', addr: '127.0.0.1:$port')],
       );
 
-      // 1. Send text over Isolate.run + FFI
+      // 1. Send text over Isolate.run + FFI and verify receiver inbox receives it
       await bridge.sendText('hello over dart ffi', [selfPeer]);
+      final receivedTexts = bridge.pollReceivedText();
+      expect(receivedTexts, hasLength(1));
+      expect(receivedTexts.first.text, 'hello over dart ffi');
+      expect(receivedTexts.first.sender, 'FFI-Node');
 
-      // 2. Send file over Isolate.run + NativeCallable.listener progress stream
+      // 2. Update download path dynamically via FFI and verify file lands there
+      final customOut = '${tmpDir.path}/custom_downloads';
+      expect(bridge.setOutputDir(customOut), customOut);
+
+      // 3. Send file over Isolate.run + NativeCallable.listener progress stream
       await bridge.sendFiles([srcFile.path], [selfPeer]);
       // Allow NativePort listener event to drain on the isolate event loop
       await Future<void>.delayed(const Duration(milliseconds: 50));
 
-      final received = File('${tmpDir.path}/out/hello.txt');
+      final received = File('$customOut/hello.txt');
       expect(await received.exists(), isTrue);
       expect(await received.readAsString(), 'MeshSend Dart FFI end-to-end payload');
       expect(progressEvents, isNotEmpty);

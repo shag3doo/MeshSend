@@ -21,12 +21,14 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Setup Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version: "3.50.3"
-          architecture: x64
+      - name: Setup Flutter (direct official archive)
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\flutter.zip"
+          curl.exe -fsSL -o $zip "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.50.3-stable.zip"
+          tar.exe -xf $zip -C "$env:RUNNER_TEMP"
+          "$env:RUNNER_TEMP\flutter\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & "$env:RUNNER_TEMP\flutter\bin\flutter.bat" --version
 
       - name: Build Go CLI and libmeshsend.dll
         shell: pwsh
@@ -42,6 +44,7 @@ jobs:
         working-directory: app
         run: |
           flutter create . --platforms=windows
+          (Get-Content windows\runner\main.cpp) -replace 'L"meshsend_app"', 'L"MeshSend"' | Set-Content windows\runner\main.cpp
           flutter pub get
           flutter build windows --release
 
@@ -90,7 +93,7 @@ jobs:
         run: |
           mkdir -p bin dist
           CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/meshsend-darwin-arm64 ./cmd/meshsend
-          bash scripts/package.sh dmg
+          MESHSEND_VERSION="${GITHUB_REF_NAME#v}" bash scripts/package.sh dmg
 
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4

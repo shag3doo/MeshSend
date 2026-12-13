@@ -115,7 +115,7 @@ build_dmg() {
   (cd "${ROOT_DIR}" && CGO_ENABLED=1 go build -buildmode=c-shared -o bin/libmeshsend.dylib ./cabi)
   (cd "${ROOT_DIR}/app" && flutter pub get && flutter build macos --release)
 
-  local app_src="${ROOT_DIR}/app/build/macos/Build/Products/Release/meshsend_app.app"
+  local app_src="${ROOT_DIR}/app/build/macos/Build/Products/Release/MeshSend.app"
   rm -rf "${stage}" "${dmg_out}"
   mkdir -p "${stage}"
   cp -R "${app_src}" "${stage}/MeshSend.app"

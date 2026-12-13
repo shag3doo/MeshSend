@@ -2,9 +2,12 @@ import 'dart:async';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'ffi/meshsend_bridge.dart';
 import 'widgets/qr_sheet.dart';
+
+const _buyMeACoffeeUrl = 'https://buymeacoffee.com/karlbasaong';
 
 void main() {
   runApp(const MeshSendApp());
@@ -48,6 +51,7 @@ class _HomeScreenState extends State<HomeScreen> {
   List<MeshPeer> _discoveredPeers = const [];
   final List<MeshPeer> _manualPeers = [];
   final Set<String> _selectedIds = {};
+  final List<ReceivedTextMessage> _receivedTexts = [];
 
   TransferProgress? _progress;
   bool _sending = false;
@@ -69,19 +73,27 @@ class _HomeScreenState extends State<HomeScreen> {
       _progressSub = bridge.progressStream.listen((p) {
         if (mounted) setState(() => _progress = p);
       });
-      _refreshPeers();
-      _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) => _refreshPeers());
+      _pollNode();
+      _pollTimer = Timer.periodic(const Duration(seconds: 1), (_) => _pollNode());
     } catch (e) {
       setState(() => _startupError = e.toString());
     }
   }
 
-  void _refreshPeers() {
+  void _pollNode() {
     final bridge = _bridge;
     if (bridge == null) return;
     try {
       final list = bridge.listPeers();
-      if (mounted) setState(() => _discoveredPeers = list);
+      final incoming = bridge.pollReceivedText();
+      if (mounted) {
+        setState(() {
+          _discoveredPeers = list;
+          if (incoming.isNotEmpty) {
+            _receivedTexts.insertAll(0, incoming.reversed);
+          }
+        });
+      }
     } catch (_) {}
   }
 
@@ -98,6 +110,154 @@ class _HomeScreenState extends State<HomeScreen> {
 
   List<MeshPeer> get _selectedPeers =>
       _allPeers.where((p) => _selectedIds.contains(p.deviceId)).toList();
+
+  Future<void> _pickDownloadFolder() async {
+    final bridge = _bridge;
+    if (bridge == null) return;
+    final selected = await FilePicker.platform.getDirectoryPath(
+      dialogTitle: 'Select MeshSend Download Folder',
+      initialDirectory: _nodeInfo?.outputDir,
+    );
+    if (selected == null || selected.isEmpty) return;
+    try {
+      final saved = bridge.setOutputDir(selected);
+      if (mounted) {
+        setState(() => _nodeInfo = _nodeInfo?.copyWith(outputDir: saved));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Download folder set to $saved')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not update folder: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _openSettingsDialog() async {
+    final bridge = _bridge;
+    if (bridge == null) return;
+    final pathController = TextEditingController(text: _nodeInfo?.outputDir ?? '');
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Settings'),
+        content: SizedBox(
+          width: 420,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Download Folder', style: TextStyle(fontWeight: FontWeight.w600)),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: pathController,
+                      decoration: const InputDecoration(
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton.tonalIcon(
+                    onPressed: () async {
+                      final picked = await FilePicker.platform.getDirectoryPath(
+                        dialogTitle: 'Choose Download Folder',
+                        initialDirectory: pathController.text,
+                      );
+                      if (picked != null && picked.isNotEmpty) {
+                        pathController.text = picked;
+                      }
+                    },
+                    icon: const Icon(Icons.folder_open, size: 18),
+                    label: const Text('Browse'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () {
+              final next = pathController.text.trim();
+              if (next.isNotEmpty) {
+                try {
+                  final saved = bridge.setOutputDir(next);
+                  if (mounted) {
+                    setState(() => _nodeInfo = _nodeInfo?.copyWith(outputDir: saved));
+                  }
+                } catch (e) {
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Invalid path: $e')),
+                    );
+                  }
+                }
+              }
+              Navigator.pop(ctx);
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    pathController.dispose();
+  }
+
+  void _openSupportDialog() {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.coffee_rounded),
+            SizedBox(width: 8),
+            Text('Support MeshSend'),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: Image.asset(
+                'assets/buymeacoffee-qr.png',
+                width: 200,
+                height: 200,
+                fit: BoxFit.contain,
+              ),
+            ),
+            const SizedBox(height: 12),
+            const SelectableText(
+              _buyMeACoffeeUrl,
+              style: TextStyle(fontWeight: FontWeight.w500),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+          FilledButton.icon(
+            onPressed: () {
+              Clipboard.setData(const ClipboardData(text: _buyMeACoffeeUrl));
+              Navigator.pop(ctx);
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Copied buymeacoffee.com/karlbasaong')),
+              );
+            },
+            icon: const Icon(Icons.copy, size: 18),
+            label: const Text('Copy Link'),
+          ),
+        ],
+      ),
+    );
+  }
 
   Future<void> _pickAndSendFiles() async {
     final bridge = _bridge;
@@ -146,13 +306,31 @@ class _HomeScreenState extends State<HomeScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('Send text to ${targets.length} peer(s)'),
-        content: TextField(
-          controller: controller,
-          maxLines: 4,
-          autofocus: true,
-          decoration: const InputDecoration(
-            hintText: 'Enter text or paste clipboard…',
-            border: OutlineInputBorder(),
+        content: SizedBox(
+          width: 420,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              TextField(
+                controller: controller,
+                maxLines: 5,
+                autofocus: true,
+                decoration: const InputDecoration(
+                  hintText: 'Type or paste text to send…',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 6),
+              TextButton.icon(
+                onPressed: () async {
+                  final clip = await Clipboard.getData(Clipboard.kTextPlain);
+                  if (clip?.text != null) controller.text = clip!.text!;
+                },
+                icon: const Icon(Icons.paste, size: 16),
+                label: const Text('Paste from clipboard'),
+              ),
+            ],
           ),
         ),
         actions: [
@@ -214,6 +392,16 @@ class _HomeScreenState extends State<HomeScreen> {
         title: const Text('MeshSend'),
         actions: [
           IconButton(
+            tooltip: 'Buy Me a Coffee',
+            icon: const Icon(Icons.coffee_outlined),
+            onPressed: _openSupportDialog,
+          ),
+          IconButton(
+            tooltip: 'Download Folder Settings',
+            icon: const Icon(Icons.settings_outlined),
+            onPressed: _openSettingsDialog,
+          ),
+          IconButton(
             tooltip: 'QR Pair / Tailcat',
             icon: const Icon(Icons.qr_code_2),
             onPressed: _openQrSheet,
@@ -221,7 +409,7 @@ class _HomeScreenState extends State<HomeScreen> {
           IconButton(
             tooltip: 'Refresh peers',
             icon: const Icon(Icons.refresh),
-            onPressed: _refreshPeers,
+            onPressed: _pollNode,
           ),
         ],
       ),
@@ -245,10 +433,22 @@ class _HomeScreenState extends State<HomeScreen> {
               dense: true,
               leading: const Icon(Icons.radar),
               title: Text(_nodeInfo!.displayName),
-              subtitle: Text('Listening on ${_nodeInfo!.addr}'),
-              trailing: _nodeInfo!.tailcatUri.isNotEmpty
-                  ? const Chip(label: Text('Tailcat Ready'))
-                  : null,
+              subtitle: Text(
+                'Listening on ${_nodeInfo!.addr}  •  Downloads: ${_nodeInfo!.outputDir}',
+                overflow: TextOverflow.ellipsis,
+              ),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    tooltip: 'Change download folder',
+                    icon: const Icon(Icons.folder_outlined, size: 20),
+                    onPressed: _pickDownloadFolder,
+                  ),
+                  if (_nodeInfo!.tailcatUri.isNotEmpty)
+                    const Chip(label: Text('Tailcat Ready')),
+                ],
+              ),
             ),
           if (_sending && _progress != null)
             Padding(
@@ -266,6 +466,82 @@ class _HomeScreenState extends State<HomeScreen> {
                 ],
               ),
             ),
+          if (_receivedTexts.isNotEmpty) ...[
+            const Divider(height: 1),
+            Container(
+              constraints: const BoxConstraints(maxHeight: 200),
+              color: Theme.of(context).colorScheme.surfaceContainerLow,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 8, 4),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.inbox_outlined, size: 16),
+                        const SizedBox(width: 6),
+                        Text(
+                          'Received Text (${_receivedTexts.length})',
+                          style: Theme.of(context).textTheme.labelLarge,
+                        ),
+                        const Spacer(),
+                        TextButton(
+                          onPressed: () => setState(_receivedTexts.clear),
+                          child: const Text('Clear'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Flexible(
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                      itemCount: _receivedTexts.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 6),
+                      itemBuilder: (ctx, i) {
+                        final msg = _receivedTexts[i];
+                        return Card(
+                          margin: EdgeInsets.zero,
+                          child: Padding(
+                            padding: const EdgeInsets.all(10),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        msg.sender,
+                                        style: Theme.of(context).textTheme.labelSmall,
+                                      ),
+                                      const SizedBox(height: 2),
+                                      SelectableText(msg.text),
+                                    ],
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: 'Copy text',
+                                  icon: const Icon(Icons.copy, size: 18),
+                                  onPressed: () {
+                                    Clipboard.setData(ClipboardData(text: msg.text));
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(content: Text('Copied received text')),
+                                    );
+                                  },
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const Divider(height: 1),
           Expanded(
             child: peers.isEmpty
@@ -328,7 +604,7 @@ class _HomeScreenState extends State<HomeScreen> {
               FilledButton.tonalIcon(
                 onPressed: (_sending || _selectedIds.isEmpty) ? null : _sendTextDialog,
                 icon: const Icon(Icons.chat_bubble_outline),
-                label: const Text('Text'),
+                label: const Text('Send Text'),
               ),
             ],
           ),

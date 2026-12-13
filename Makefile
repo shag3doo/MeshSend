@@ -26,9 +26,9 @@ ffigen: cabi-mac
 
 run-macos: cabi-mac
 	cd app && flutter build macos --debug
-	cp bin/libmeshsend.dylib app/build/macos/Build/Products/Debug/meshsend_app.app/Contents/Frameworks/
-	codesign --force --sign - app/build/macos/Build/Products/Debug/meshsend_app.app/Contents/Frameworks/libmeshsend.dylib
-	open app/build/macos/Build/Products/Debug/meshsend_app.app
+	cp bin/libmeshsend.dylib app/build/macos/Build/Products/Debug/MeshSend.app/Contents/Frameworks/
+	codesign --force --sign - app/build/macos/Build/Products/Debug/MeshSend.app/Contents/Frameworks/libmeshsend.dylib
+	open app/build/macos/Build/Products/Debug/MeshSend.app
 
 package-cli:
 	bash scripts/package.sh cli

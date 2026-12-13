@@ -12,6 +12,7 @@ class NodeInfo {
   final String addr;
   final String deviceId;
   final String displayName;
+  final String outputDir;
   final String certFp;
   final String tailcatUri;
 
@@ -19,6 +20,7 @@ class NodeInfo {
     required this.addr,
     required this.deviceId,
     required this.displayName,
+    required this.outputDir,
     required this.certFp,
     required this.tailcatUri,
   });
@@ -27,8 +29,40 @@ class NodeInfo {
         addr: (j['addr'] ?? '') as String,
         deviceId: (j['device_id'] ?? '') as String,
         displayName: (j['display_name'] ?? '') as String,
+        outputDir: (j['output_dir'] ?? '') as String,
         certFp: (j['cert_fp'] ?? '') as String,
         tailcatUri: (j['tailcat_uri'] ?? '') as String,
+      );
+
+  NodeInfo copyWith({String? outputDir}) => NodeInfo(
+        addr: addr,
+        deviceId: deviceId,
+        displayName: displayName,
+        outputDir: outputDir ?? this.outputDir,
+        certFp: certFp,
+        tailcatUri: tailcatUri,
+      );
+}
+
+class ReceivedTextMessage {
+  final String id;
+  final String sender;
+  final String text;
+  final String receivedAt;
+
+  const ReceivedTextMessage({
+    required this.id,
+    required this.sender,
+    required this.text,
+    required this.receivedAt,
+  });
+
+  factory ReceivedTextMessage.fromJson(Map<String, dynamic> j) =>
+      ReceivedTextMessage(
+        id: (j['id'] ?? '') as String,
+        sender: (j['sender'] ?? 'Unknown') as String,
+        text: (j['text'] ?? '') as String,
+        receivedAt: (j['received_at'] ?? '') as String,
       );
 }
 
@@ -185,6 +219,30 @@ class MeshSendBridge {
     final decoded = jsonDecode(raw) as List<dynamic>;
     return decoded
         .map((e) => MeshPeer.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  String setOutputDir(String dir) {
+    final dirPtr = dir.toNativeUtf8().cast<ffi.Char>();
+    try {
+      final resPtr = _bindings.meshsend_set_output_dir(dirPtr);
+      final map = _decodeAndFree(resPtr);
+      if (map['ok'] != true) {
+        throw StateError((map['error'] ?? 'failed to set download path') as String);
+      }
+      return (map['output_dir'] ?? dir) as String;
+    } finally {
+      calloc.free(dirPtr);
+    }
+  }
+
+  List<ReceivedTextMessage> pollReceivedText() {
+    final resPtr = _bindings.meshsend_poll_received_text();
+    final raw = resPtr.cast<Utf8>().toDartString();
+    _bindings.meshsend_free_string(resPtr);
+    final decoded = jsonDecode(raw) as List<dynamic>;
+    return decoded
+        .map((e) => ReceivedTextMessage.fromJson(e as Map<String, dynamic>))
         .toList();
   }
 
