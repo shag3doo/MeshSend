@@ -1,4 +1,4 @@
-.PHONY: build test test-all cabi-mac cabi-linux cabi-win ffigen run-macos package-cli package-xcframework package-android package-win clean
+.PHONY: build test test-all rebuild cabi-mac cabi-linux cabi-win ffigen run-macos package-cli package-dmg package-xcframework package-android package-win clean
 
 build:
 	go build -o bin/meshsend ./cmd/meshsend
@@ -8,6 +8,9 @@ test:
 
 test-all: test cabi-mac
 	cd app && flutter test
+
+rebuild:
+	bash scripts/release.sh local
 
 cabi-mac:
 	go build -buildmode=c-shared -o bin/libmeshsend.dylib ./cabi
