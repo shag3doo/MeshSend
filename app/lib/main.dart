@@ -10,7 +10,7 @@ import 'updater.dart';
 import 'widgets/qr_sheet.dart';
 
 const _buyMeACoffeeUrl = 'https://buymeacoffee.com/karlbasaong';
-const _appVersion = '0.1.12';
+const _appVersion = '0.1.13';
 
 void main() {
   runApp(const MeshSendApp());
