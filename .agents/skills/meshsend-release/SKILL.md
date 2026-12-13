@@ -47,3 +47,10 @@ Check the latest GitHub Actions workflow run after pushing a tag:
 ```bash
 curl -fsSL "https://api.github.com/repos/shag3doo/MeshSend/actions/runs?per_page=2"
 ```
+
+## 4. Pre-Release Checklist (Learned Pitfalls)
+- **Always run `make test-all`** (includes `go test -race`, `cabi-mac`, `flutter analyze --no-fatal-infos --no-fatal-warnings`, and `flutter test`) before tagging — unit tests alone do not type-check `app/lib/main.dart`.
+- **Always label releases** with a summary (`bash scripts/release.sh vX.Y.Z "Summary"`) so `CHANGELOG.md`, annotated tags, and GitHub Release notes stay in sync.
+- **macOS packaging**: `scripts/package.sh dmg` must strip extended attributes (`xattr -cr`) before `codesign --force --deep --sign -`.
+- **CI Flutter setup**: Keep direct official Flutter archive downloads in `.github/workflows/release.yml` for Windows/Linux (`subosito/flutter-action@v2` is flaky on Windows runners).
+- **Wiki sync**: When user-facing UX, downloads, or security guarantees change, update `docs/wiki/Home.md` and push it to `https://github.com/shag3doo/MeshSend.wiki.git`.
