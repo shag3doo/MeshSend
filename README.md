@@ -215,3 +215,15 @@ Run the complete Go (`-race`) + Flutter (FFI bridge + widget) test suite:
 ```bash
 make test-all
 ```
+
+---
+
+## Support
+
+If MeshSend saves you time, consider supporting development:
+
+- **[Buy Me a Coffee](https://buymeacoffee.com/karlbasaong)** (`buymeacoffee.com/karlbasaong`)
+
+<a href="https://buymeacoffee.com/karlbasaong">
+  <img src="docs/buymeacoffee-qr.png" width="180" alt="Buy Me a Coffee QR Code" />
+</a>
