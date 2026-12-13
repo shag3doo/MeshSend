@@ -56,6 +56,7 @@ sub_file("app/pubspec.yaml", r"(?m)^version:\s*[0-9]+\.[0-9]+\.[0-9]+\+[0-9]+", 
 sub_file("deploy/windows/meshsend.iss", r'#define MyAppVersion "[0-9]+\.[0-9]+\.[0-9]+"', f'#define MyAppVersion "{ver}"')
 sub_file("README.md", r"MeshSend-Setup-[0-9]+\.[0-9]+\.[0-9]+-x64\.exe", f"MeshSend-Setup-{ver}-x64.exe")
 sub_file("README.md", r"MeshSend-[0-9]+\.[0-9]+\.[0-9]+-macOS-arm64\.dmg", f"MeshSend-{ver}-macOS-arm64.dmg")
+sub_file("README.md", r"MeshSend-[0-9]+\.[0-9]+\.[0-9]+-linux-x86_64\.AppImage", f"MeshSend-{ver}-linux-x86_64.AppImage")
 PY
 
   echo "==> Committing, tagging ${tag}, and pushing to trigger GitHub Actions release..."

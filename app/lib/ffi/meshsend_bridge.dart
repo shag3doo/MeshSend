@@ -238,6 +238,11 @@ ffi.DynamicLibrary openMeshSendLibrary() {
     return ffi.DynamicLibrary.open('libmeshsend.dylib');
   }
   if (Platform.isWindows) return ffi.DynamicLibrary.open('libmeshsend.dll');
+  if (Platform.isLinux) {
+    final exeDir = File(Platform.resolvedExecutable).parent;
+    final bundled = '${exeDir.path}/lib/libmeshsend.so';
+    if (File(bundled).existsSync()) return ffi.DynamicLibrary.open(bundled);
+  }
   return ffi.DynamicLibrary.open('libmeshsend.so');
 }
 
