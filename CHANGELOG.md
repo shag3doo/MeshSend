@@ -2,6 +2,10 @@
 
 All notable changes to **MeshSend** are documented here.
 
+## [0.1.14] - 2026-12-13
+### Changed
+- Add pipelined Stripe-and-Swap mesh, 4-chunk concurrency, auto ModeDirect fallback, and Pause/Resume
+
 ## [0.1.13] - 2026-12-13
 ### Changed
 - Replace app icon with original wireframe M mesh identity across all platforms

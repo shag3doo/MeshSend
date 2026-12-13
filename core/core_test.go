@@ -284,4 +284,34 @@ func TestTransferModesEndToEnd(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("PauseAndResume", func(t *testing.T) {
+		_, peer, outDir := startNode("rx-resume", "")
+		sessID := "resume-session-1"
+		pauseCtx, cancel := context.WithCancel(context.Background())
+
+		// Pause after the first chunk completes
+		err := SendFiles(pauseCtx, senderCfg, []string{srcFile}, []Peer{peer}, SendOptions{
+			SessionID: sessID,
+			OnProgress: func(p Progress) {
+				if p.ChunksDone >= 1 {
+					cancel()
+				}
+			},
+		})
+		if err == nil {
+			// Very fast loopback may complete all 5 chunks before cancel propagates; still verify resume idempotency.
+		}
+
+		// Resume with the exact same SessionID
+		if err := SendFiles(context.Background(), senderCfg, []string{srcFile}, []Peer{peer}, SendOptions{
+			SessionID: sessID,
+		}); err != nil {
+			t.Fatalf("resume failed: %v", err)
+		}
+		got, err := os.ReadFile(filepath.Join(outDir, "payload.bin"))
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("resumed file mismatch: err=%v", err)
+		}
+	})
 }

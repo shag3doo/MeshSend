@@ -10,7 +10,7 @@ import 'updater.dart';
 import 'widgets/qr_sheet.dart';
 
 const _buyMeACoffeeUrl = 'https://buymeacoffee.com/karlbasaong';
-const _appVersion = '0.1.13';
+const _appVersion = '0.1.14';
 
 void main() {
   runApp(const MeshSendApp());
@@ -60,6 +60,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
   TransferProgress? _progress;
   bool _sending = false;
+  bool _pauseRequested = false;
+  ({String sessionId, List<String> paths, List<MeshPeer> targets, String pin})?
+      _pausedTransfer;
   UpdateInfo? _availableUpdate;
   bool _updating = false;
   double? _updateProgress;
@@ -323,7 +326,27 @@ class _HomeScreenState extends State<HomeScreen> {
     final paths = result.paths.whereType<String>().toList();
     if (paths.isEmpty) return;
 
-    await _sendFilesWithPinRetry(bridge, paths, targets, pin: '');
+    final sessionId = 'gui-${DateTime.now().microsecondsSinceEpoch}';
+    await _sendFilesWithPinRetry(bridge, paths, targets, pin: '', sessionId: sessionId);
+  }
+
+  void _pauseActiveSend() {
+    if (!_sending) return;
+    setState(() => _pauseRequested = true);
+    _bridge?.cancelSend();
+  }
+
+  Future<void> _resumePausedSend() async {
+    final bridge = _bridge;
+    final paused = _pausedTransfer;
+    if (bridge == null || paused == null || _sending) return;
+    await _sendFilesWithPinRetry(
+      bridge,
+      paused.paths,
+      paused.targets,
+      pin: paused.pin,
+      sessionId: paused.sessionId,
+    );
   }
 
   Future<void> _sendFilesWithPinRetry(
@@ -331,24 +354,47 @@ class _HomeScreenState extends State<HomeScreen> {
     List<String> paths,
     List<MeshPeer> targets, {
     required String pin,
+    required String sessionId,
   }) async {
     setState(() {
       _sending = true;
-      _progress = null;
+      _pauseRequested = false;
+      _pausedTransfer = (
+        sessionId: sessionId,
+        paths: paths,
+        targets: targets,
+        pin: pin,
+      );
     });
     try {
-      await bridge.sendFiles(paths, targets, pin: pin);
+      await bridge.sendFiles(paths, targets, pin: pin, sessionId: sessionId);
       if (mounted) {
+        setState(() {
+          _pausedTransfer = null;
+          _progress = null;
+        });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Sent ${paths.length} file(s) to ${targets.length} peer(s)')),
         );
       }
     } catch (e) {
+      if (mounted && _pauseRequested) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Transfer paused — click Resume to continue')),
+        );
+        return;
+      }
       if (mounted && e.toString().toLowerCase().contains('invalid pin')) {
         setState(() => _sending = false);
         final enteredPin = await _promptForPin();
         if (enteredPin != null) {
-          await _sendFilesWithPinRetry(bridge, paths, targets, pin: enteredPin);
+          await _sendFilesWithPinRetry(
+            bridge,
+            paths,
+            targets,
+            pin: enteredPin,
+            sessionId: sessionId,
+          );
         }
         return;
       }
@@ -361,7 +407,10 @@ class _HomeScreenState extends State<HomeScreen> {
       if (mounted) {
         setState(() {
           _sending = false;
-          _progress = null;
+          _pauseRequested = false;
+          if (_pausedTransfer == null) {
+            _progress = null;
+          }
         });
       }
     }
@@ -555,18 +604,67 @@ class _HomeScreenState extends State<HomeScreen> {
                 ],
               ),
             ),
-          if (_sending && _progress != null)
+          if (_sending)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              child: Row(
                 children: [
-                  LinearProgressIndicator(value: _progress!.fraction),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Sending [${_progress!.mode}] ${_progress!.target} — '
-                    '${_progress!.chunksDone}/${_progress!.totalChunks} chunks',
-                    style: Theme.of(context).textTheme.bodySmall,
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        LinearProgressIndicator(value: _progress?.fraction),
+                        const SizedBox(height: 4),
+                        Text(
+                          _progress == null
+                              ? 'Starting transfer…'
+                              : 'Sending [${_progress!.mode}] ${_progress!.target} — '
+                                  '${_progress!.chunksDone}/${_progress!.totalChunks} chunks',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  FilledButton.tonalIcon(
+                    onPressed: _pauseActiveSend,
+                    icon: const Icon(Icons.pause, size: 18),
+                    label: const Text('Pause'),
+                  ),
+                ],
+              ),
+            )
+          else if (_pausedTransfer != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        LinearProgressIndicator(value: _progress?.fraction ?? 0),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Paused (${_pausedTransfer!.paths.length} file(s)) — ready to resume',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton.icon(
+                    onPressed: _resumePausedSend,
+                    icon: const Icon(Icons.play_arrow, size: 18),
+                    label: const Text('Resume'),
+                  ),
+                  const SizedBox(width: 6),
+                  TextButton(
+                    onPressed: () => setState(() {
+                      _pausedTransfer = null;
+                      _progress = null;
+                    }),
+                    child: const Text('Cancel'),
                   ),
                 ],
               ),

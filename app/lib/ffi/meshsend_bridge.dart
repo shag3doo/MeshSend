@@ -331,12 +331,16 @@ class MeshSendBridge {
         .toList();
   }
 
+  void cancelSend() => _bindings.meshsend_cancel_send();
+
   /// Sends files on a background Dart isolate while streaming live progress
   /// back to the UI isolate through a NativeCallable.listener (NativePort-backed).
+  /// Pass the same [sessionId] to resume a paused or interrupted transfer.
   Future<void> sendFiles(
     List<String> filePaths,
     List<MeshPeer> targets, {
     String pin = '',
+    String sessionId = '',
   }) async {
     final filesJson = jsonEncode(filePaths);
     final targetsJson = jsonEncode(targets.map((p) => p.toJson()).toList());
@@ -357,7 +361,8 @@ class MeshSendBridge {
 
     final cbAddr = nativeCb.nativeFunction.address;
     try {
-      final err = await _runSendFilesIsolate(filesJson, targetsJson, pin, cbAddr);
+      final err = await _runSendFilesIsolate(
+          sessionId, filesJson, targetsJson, pin, cbAddr);
       if (err != null) throw StateError(err);
     } finally {
       nativeCb.close();
@@ -387,6 +392,7 @@ class MeshSendBridge {
 }
 
 Future<String?> _runSendFilesIsolate(
+  String sessionId,
   String filesJson,
   String targetsJson,
   String pin,
@@ -394,6 +400,7 @@ Future<String?> _runSendFilesIsolate(
 ) =>
     Isolate.run(() {
       final bindings = MeshSendBindings(openMeshSendLibrary());
+      final sPtr = sessionId.toNativeUtf8().cast<ffi.Char>();
       final fPtr = filesJson.toNativeUtf8().cast<ffi.Char>();
       final tPtr = targetsJson.toNativeUtf8().cast<ffi.Char>();
       final pPtr = pin.toNativeUtf8().cast<ffi.Char>();
@@ -401,12 +408,13 @@ Future<String?> _runSendFilesIsolate(
         final cb = ffi.Pointer<
             ffi.NativeFunction<
                 ffi.Void Function(ffi.Pointer<ffi.Char>)>>.fromAddress(cbAddr);
-        final resPtr = bindings.meshsend_send(fPtr, tPtr, pPtr, cb);
+        final resPtr = bindings.meshsend_send(sPtr, fPtr, tPtr, pPtr, cb);
         final raw = resPtr.cast<Utf8>().toDartString();
         bindings.meshsend_free_string(resPtr);
         final map = jsonDecode(raw) as Map<String, dynamic>;
         return map['ok'] == true ? null : (map['error'] ?? 'send failed') as String;
       } finally {
+        calloc.free(sPtr);
         calloc.free(fPtr);
         calloc.free(tPtr);
         calloc.free(pPtr);

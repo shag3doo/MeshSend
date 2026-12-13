@@ -46,6 +46,9 @@ var (
 
 	rxFileMu     sync.Mutex
 	rxFileEvents []core.FileReceiveEvent
+
+	sendMu     sync.Mutex
+	sendCancel context.CancelFunc
 )
 
 //export meshsend_start
@@ -232,8 +235,19 @@ func meshsend_list_peers() *C.char {
 	return cJSON(reg.List())
 }
 
+//export meshsend_cancel_send
+func meshsend_cancel_send() {
+	sendMu.Lock()
+	c := sendCancel
+	sendCancel = nil
+	sendMu.Unlock()
+	if c != nil {
+		c()
+	}
+}
+
 //export meshsend_send
-func meshsend_send(filesJSON *C.char, targetsJSON *C.char, pin *C.char, cb C.meshsend_progress_cb) *C.char {
+func meshsend_send(sessionID *C.char, filesJSON *C.char, targetsJSON *C.char, pin *C.char, cb C.meshsend_progress_cb) *C.char {
 	mu.Lock()
 	curCfg := cfg
 	mu.Unlock()
@@ -248,12 +262,28 @@ func meshsend_send(filesJSON *C.char, targetsJSON *C.char, pin *C.char, cb C.mes
 	if err := json.Unmarshal([]byte(C.GoString(targetsJSON)), &targets); err != nil {
 		return cError(err)
 	}
-	var pinStr string
+	var sessStr, pinStr string
+	if sessionID != nil {
+		sessStr = C.GoString(sessionID)
+	}
 	if pin != nil {
 		pinStr = C.GoString(pin)
 	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	sendMu.Lock()
+	sendCancel = cancel
+	sendMu.Unlock()
+	defer func() {
+		cancel()
+		sendMu.Lock()
+		sendCancel = nil
+		sendMu.Unlock()
+	}()
+
 	opts := core.SendOptions{
-		PIN: pinStr,
+		SessionID: sessStr,
+		PIN:       pinStr,
 		OnProgress: func(p core.Progress) {
 			if cb == nil {
 				return
@@ -262,7 +292,7 @@ func meshsend_send(filesJSON *C.char, targetsJSON *C.char, pin *C.char, cb C.mes
 			C.invoke_progress_cb(cb, cJSON(p))
 		},
 	}
-	if err := core.SendFiles(context.Background(), curCfg, files, targets, opts); err != nil {
+	if err := core.SendFiles(ctx, curCfg, files, targets, opts); err != nil {
 		return cError(err)
 	}
 	return C.CString(`{"ok":true}`)

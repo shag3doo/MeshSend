@@ -93,13 +93,23 @@ class MeshSendBindings {
   late final _meshsend_poll_file_events = _meshsend_poll_file_eventsPtr
       .asFunction<ffi.Pointer<ffi.Char> Function()>();
 
+  void meshsend_cancel_send() {
+    return _meshsend_cancel_send();
+  }
+
+  late final _meshsend_cancel_sendPtr =
+      _lookup<ffi.NativeFunction<ffi.Void Function()>>('meshsend_cancel_send');
+  late final _meshsend_cancel_send =
+      _meshsend_cancel_sendPtr.asFunction<void Function()>();
+
   ffi.Pointer<ffi.Char> meshsend_send(
+    ffi.Pointer<ffi.Char> sessionID,
     ffi.Pointer<ffi.Char> filesJSON,
     ffi.Pointer<ffi.Char> targetsJSON,
     ffi.Pointer<ffi.Char> pin,
     meshsend_progress_cb cb,
   ) {
-    return _meshsend_send(filesJSON, targetsJSON, pin, cb);
+    return _meshsend_send(sessionID, filesJSON, targetsJSON, pin, cb);
   }
 
   late final _meshsend_sendPtr = _lookup<
@@ -108,10 +118,12 @@ class MeshSendBindings {
             ffi.Pointer<ffi.Char>,
             ffi.Pointer<ffi.Char>,
             ffi.Pointer<ffi.Char>,
+            ffi.Pointer<ffi.Char>,
             meshsend_progress_cb,
           )>>('meshsend_send');
   late final _meshsend_send = _meshsend_sendPtr.asFunction<
       ffi.Pointer<ffi.Char> Function(
+        ffi.Pointer<ffi.Char>,
         ffi.Pointer<ffi.Char>,
         ffi.Pointer<ffi.Char>,
         ffi.Pointer<ffi.Char>,

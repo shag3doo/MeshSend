@@ -58,6 +58,7 @@ type OfferResponse struct {
 const (
 	// MaxChunkSize caps per-chunk RAM buffering (total file size remains unlimited).
 	MaxChunkSize     int64 = 16 * 1024 * 1024 // 16 MB per chunk
+	chunkConcurrency       = 4                // concurrent chunks in flight per peer link
 	maxPINFailures         = 5
 	pinLockoutWindow       = 60 * time.Second
 	sessionIdleTTL         = time.Hour
@@ -535,7 +536,9 @@ func (s *Server) handleGetChunk(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
-// handleSwap triggers a ModeStripeAndSwap peer to fetch its missing chunks from sibling SwapPeers.
+// handleSwap runs live pipelined chunk swapping for ModeStripeAndSwap.
+// It runs concurrently while the sender is still uploading stripes: if a sibling peer
+// hasn't received a chunk yet (404), it backs off briefly and retries until available.
 func (s *Server) handleSwap(w http.ResponseWriter, r *http.Request) {
 	sess := s.getSession(r.PathValue("session"))
 	if sess == nil {
@@ -552,56 +555,168 @@ func (s *Server) handleSwap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Determine which chunks this peer needs to fetch from siblings (any chunk not yet owned).
+	// If this peer is index `selfIdx` in SwapPeers, skip its own stripe indices (sender pushes those).
+	selfIdx := -1
+	if selfHeader := r.Header.Get("X-MeshSend-Peer-Index"); selfHeader != "" {
+		if parsed, err := strconv.Atoi(selfHeader); err == nil && parsed >= 0 && parsed < nPeers {
+			selfIdx = parsed
+		}
+	}
+
+	var missing []int
 	for idx := 0; idx < sess.offer.TotalChunks; idx++ {
+		if selfIdx >= 0 && idx%nPeers == selfIdx {
+			continue
+		}
 		sess.mu.Lock()
 		already := sess.have[idx]
 		sess.mu.Unlock()
-		if already {
+		if !already {
+			missing = append(missing, idx)
+		}
+	}
+	if len(missing) == 0 {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
+	// Open one reusable peerConn per sibling owner.
+	peerConns := make([]*peerConn, nPeers)
+	defer func() {
+		for _, c := range peerConns {
+			if c != nil {
+				c.Close()
+			}
+		}
+	}()
+	for i, owner := range sess.offer.SwapPeers {
+		if i == selfIdx {
 			continue
 		}
-		owner := sess.offer.SwapPeers[idx%nPeers]
 		ep := Endpoint{Kind: RouteTailnet, Addr: owner}
 		if tc, ok := ParseTailcatURI(owner); ok {
 			ep = Endpoint{Kind: RouteTailcatP2P, Addr: tc}
 		}
-		peerC, err := openPeerConn(ep, s.cfg)
+		c, err := openPeerConn(ep, s.cfg)
 		if err != nil {
 			http.Error(w, fmt.Sprintf("swap dial %s: %v", owner, err), http.StatusBadGateway)
 			return
 		}
-		url := fmt.Sprintf("%s/v1/chunk/%s/%d", peerC.baseURL, sess.offer.SessionID, idx)
-		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, url, nil)
+		peerConns[i] = c
+	}
+
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	jobs := make(chan int, len(missing))
+	for _, idx := range missing {
+		jobs <- idx
+	}
+	close(jobs)
+
+	workers := chunkConcurrency
+	if len(missing) < workers {
+		workers = len(missing)
+	}
+	var (
+		wg      sync.WaitGroup
+		errOnce sync.Once
+		firstEr error
+	)
+	setErr := func(err error) {
+		errOnce.Do(func() {
+			firstEr = err
+			cancel()
+		})
+	}
+
+	for wkr := 0; wkr < workers; wkr++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				sess.mu.Lock()
+				already := sess.have[idx]
+				sess.mu.Unlock()
+				if already {
+					continue
+				}
+				ownerIdx := idx % nPeers
+				peerC := peerConns[ownerIdx]
+				if peerC == nil {
+					continue
+				}
+				data, err := fetchSwapChunkWithWait(ctx, peerC, sess, idx)
+				if err != nil {
+					setErr(err)
+					return
+				}
+				if err := s.storeChunk(sess, idx, data); err != nil {
+					setErr(err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if firstEr != nil {
+		http.Error(w, firstEr.Error(), http.StatusBadGateway)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// fetchSwapChunkWithWait polls a sibling peer for chunk idx while the sender is
+// still uploading stripes, retrying briefly on 404 until the chunk lands.
+func fetchSwapChunkWithWait(ctx context.Context, peerC *peerConn, sess *rxSession, idx int) ([]byte, error) {
+	url := fmt.Sprintf("%s/v1/chunk/%s/%d", peerC.baseURL, sess.offer.SessionID, idx)
+	deadline := time.Now().Add(2 * time.Minute)
+	wait := 40 * time.Millisecond
+
+	for {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
-			peerC.Close()
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
+			return nil, err
 		}
 		if sess.offer.SwapToken != "" {
 			req.Header.Set(tokenHeaderName, sess.offer.SwapToken)
 		}
 		resp, err := peerC.client.Do(req)
 		if err != nil {
-			peerC.Close()
-			http.Error(w, fmt.Sprintf("swap fetch %d from %s: %v", idx, owner, err), http.StatusBadGateway)
-			return
+			return nil, fmt.Errorf("swap fetch %d from %s: %w", idx, peerC.label, err)
+		}
+		if resp.StatusCode == http.StatusNotFound {
+			resp.Body.Close()
+			if time.Now().After(deadline) {
+				return nil, fmt.Errorf("swap fetch %d timed out waiting for sibling", idx)
+			}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(wait):
+			}
+			if wait < 250*time.Millisecond {
+				wait += 30 * time.Millisecond
+			}
+			continue
 		}
 		data, readErr := io.ReadAll(io.LimitReader(resp.Body, sess.offer.ChunkSize+1024))
 		resp.Body.Close()
-		peerC.Close()
 		if readErr != nil || resp.StatusCode != http.StatusOK {
-			http.Error(w, fmt.Sprintf("swap fetch %d status %d", idx, resp.StatusCode), http.StatusBadGateway)
-			return
+			return nil, fmt.Errorf("swap fetch %d status %d", idx, resp.StatusCode)
 		}
 		if sha256Hex(data) != sess.chunkHashes[idx] {
-			http.Error(w, fmt.Sprintf("swap chunk %d hash mismatch", idx), http.StatusBadGateway)
-			return
+			return nil, fmt.Errorf("swap chunk %d hash mismatch", idx)
 		}
-		if err := s.storeChunk(sess, idx, data); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
+		return data, nil
 	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // handleRelay triggers a ModeHubRelay LAN hub to fan out assembled files to remote RelayTargets.
@@ -970,61 +1085,89 @@ func sendStripeAndSwap(ctx context.Context, cfg *Config, offer OfferRequest, fil
 		haveByPeer[i] = toSet(resp.HaveChunks)
 	}
 
-	// Upload each chunk exactly ONCE round-robin across targets (1x total sender upload).
+	// Upload each chunk exactly ONCE round-robin across targets (1x total sender upload)
+	// AND start sibling chunk swapping concurrently (pipelined BitTorrent-style mesh).
 	stripes := make([][]int, len(targets))
 	for idx := range refs {
 		owner := idx % len(targets)
 		stripes[owner] = append(stripes[owner], idx)
 	}
-	var wg sync.WaitGroup
-	errCh := make(chan error, len(targets))
+
+	pipeCtx, pipeCancel := context.WithCancel(ctx)
+	defer pipeCancel()
+
+	var (
+		uploadWg sync.WaitGroup
+		swapWg   sync.WaitGroup
+	)
+	uploadErrCh := make(chan error, len(targets))
+	swapErrCh := make(chan error, len(targets))
+
+	// Launch live swap listeners on all peers concurrently with the sender's upload.
 	for i, conn := range conns {
 		i, conn := i, conn
-		wg.Add(1)
+		swapWg.Add(1)
 		go func() {
-			defer wg.Done()
-			if err := uploadChunks(ctx, conn, offer, filePaths, refs, stripes[i], haveByPeer[i], totalBytes, onProgress); err != nil {
-				errCh <- fmt.Errorf("stripe %s: %w", conn.label, err)
-			}
-		}()
-	}
-	wg.Wait()
-	close(errCh)
-	for err := range errCh {
-		return err
-	}
-
-	// Trigger peers in parallel to swap missing chunks directly over their fastest mutual link.
-	errCh2 := make(chan error, len(conns))
-	for _, conn := range conns {
-		conn := conn
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/v1/swap/%s", conn.baseURL, offer.SessionID), nil)
+			defer swapWg.Done()
+			req, err := http.NewRequestWithContext(pipeCtx, http.MethodPost, fmt.Sprintf("%s/v1/swap/%s", conn.baseURL, offer.SessionID), nil)
 			if err != nil {
-				errCh2 <- err
+				swapErrCh <- err
 				return
 			}
 			if conn.token != "" {
 				req.Header.Set(tokenHeaderName, conn.token)
 			}
+			req.Header.Set("X-MeshSend-Peer-Index", strconv.Itoa(i))
 			resp, err := conn.client.Do(req)
 			if err != nil {
-				errCh2 <- fmt.Errorf("swap %s: %w", conn.label, err)
+				swapErrCh <- fmt.Errorf("swap %s: %w", conn.label, err)
 				return
 			}
 			defer resp.Body.Close()
 			if resp.StatusCode != http.StatusNoContent {
 				body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-				errCh2 <- fmt.Errorf("swap %s failed (%d): %s", conn.label, resp.StatusCode, strings.TrimSpace(string(body)))
+				swapErrCh <- fmt.Errorf("swap %s failed (%d): %s", conn.label, resp.StatusCode, strings.TrimSpace(string(body)))
 			}
 		}()
 	}
-	wg.Wait()
-	close(errCh2)
-	for err := range errCh2 {
+
+	// Upload each peer's stripe concurrently.
+	for i, conn := range conns {
+		i, conn := i, conn
+		uploadWg.Add(1)
+		go func() {
+			defer uploadWg.Done()
+			if err := uploadChunks(pipeCtx, conn, offer, filePaths, refs, stripes[i], haveByPeer[i], totalBytes, onProgress); err != nil {
+				uploadErrCh <- fmt.Errorf("stripe %s: %w", conn.label, err)
+				pipeCancel()
+			}
+		}()
+	}
+
+	uploadWg.Wait()
+	close(uploadErrCh)
+	for err := range uploadErrCh {
+		swapWg.Wait()
 		return err
+	}
+
+	swapWg.Wait()
+	close(swapErrCh)
+	var swapErr error
+	for err := range swapErrCh {
+		swapErr = err
+		break
+	}
+	if swapErr != nil {
+		// If the user cancelled/paused, don't fall back.
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// Automatic fallback: peers couldn't reach each other directly, so finish uploading
+		// only the remaining missing chunks directly (reusing the same SessionID).
+		directOffer := offer
+		directOffer.Mode = ModeDirect
+		return sendDirectFanOut(ctx, cfg, directOffer, filePaths, refs, totalBytes, targets, onProgress)
 	}
 	return nil
 }
@@ -1112,57 +1255,122 @@ func dialAndOffer(ctx context.Context, cfg *Config, peer Peer, offer OfferReques
 }
 
 func uploadChunks(ctx context.Context, conn *peerConn, offer OfferRequest, filePaths []string, refs []chunkRef, indices []int, have map[int]bool, totalBytes int64, onProgress func(Progress)) error {
-	var sent int64
-	done := 0
+	var (
+		progMu  sync.Mutex
+		sent    int64
+		done    int
+		pending []int
+	)
 	for _, idx := range indices {
-		ref := refs[idx]
 		if have[idx] {
-			sent += ref.length
+			sent += refs[idx].length
 			done++
-			continue
-		}
-		buf := make([]byte, ref.length)
-		f, err := os.Open(filePaths[ref.fileIdx])
-		if err != nil {
-			return err
-		}
-		_, err = f.ReadAt(buf, ref.offset)
-		f.Close()
-		if err != nil && !errors.Is(err, io.EOF) {
-			return err
-		}
-		url := fmt.Sprintf("%s/v1/chunk/%s/%d", conn.baseURL, offer.SessionID, idx)
-		req, err := http.NewRequestWithContext(ctx, http.MethodPut, url, bytes.NewReader(buf))
-		if err != nil {
-			return err
-		}
-		if conn.token != "" {
-			req.Header.Set(tokenHeaderName, conn.token)
-		}
-		req.ContentLength = int64(len(buf))
-		resp, err := conn.client.Do(req)
-		if err != nil {
-			return err
-		}
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusNoContent {
-			return fmt.Errorf("chunk %d rejected with status %d", idx, resp.StatusCode)
-		}
-		sent += ref.length
-		done++
-		if onProgress != nil {
-			onProgress(Progress{
-				SessionID:   offer.SessionID,
-				Mode:        offer.Mode,
-				Target:      conn.label,
-				BytesSent:   sent,
-				TotalBytes:  totalBytes,
-				ChunksDone:  done,
-				TotalChunks: len(indices),
-			})
+		} else {
+			pending = append(pending, idx)
 		}
 	}
-	return nil
+	if done > 0 && onProgress != nil {
+		onProgress(Progress{
+			SessionID:   offer.SessionID,
+			Mode:        offer.Mode,
+			Target:      conn.label,
+			BytesSent:   sent,
+			TotalBytes:  totalBytes,
+			ChunksDone:  done,
+			TotalChunks: len(indices),
+		})
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+
+	wCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	jobs := make(chan int, len(pending))
+	for _, idx := range pending {
+		jobs <- idx
+	}
+	close(jobs)
+
+	workers := chunkConcurrency
+	if len(pending) < workers {
+		workers = len(pending)
+	}
+
+	var (
+		wg      sync.WaitGroup
+		errOnce sync.Once
+		firstEr error
+	)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				if wCtx.Err() != nil {
+					return
+				}
+				ref := refs[idx]
+				buf := make([]byte, ref.length)
+				f, err := os.Open(filePaths[ref.fileIdx])
+				if err != nil {
+					errOnce.Do(func() { firstEr = err; cancel() })
+					return
+				}
+				_, err = f.ReadAt(buf, ref.offset)
+				f.Close()
+				if err != nil && !errors.Is(err, io.EOF) {
+					errOnce.Do(func() { firstEr = err; cancel() })
+					return
+				}
+				url := fmt.Sprintf("%s/v1/chunk/%s/%d", conn.baseURL, offer.SessionID, idx)
+				req, err := http.NewRequestWithContext(wCtx, http.MethodPut, url, bytes.NewReader(buf))
+				if err != nil {
+					errOnce.Do(func() { firstEr = err; cancel() })
+					return
+				}
+				if conn.token != "" {
+					req.Header.Set(tokenHeaderName, conn.token)
+				}
+				req.ContentLength = int64(len(buf))
+				resp, err := conn.client.Do(req)
+				if err != nil {
+					errOnce.Do(func() { firstEr = err; cancel() })
+					return
+				}
+				resp.Body.Close()
+				if resp.StatusCode != http.StatusNoContent {
+					errOnce.Do(func() {
+						firstEr = fmt.Errorf("chunk %d rejected with status %d", idx, resp.StatusCode)
+						cancel()
+					})
+					return
+				}
+				progMu.Lock()
+				sent += ref.length
+				done++
+				curSent, curDone := sent, done
+				progMu.Unlock()
+				if onProgress != nil {
+					onProgress(Progress{
+						SessionID:   offer.SessionID,
+						Mode:        offer.Mode,
+						Target:      conn.label,
+						BytesSent:   curSent,
+						TotalBytes:  totalBytes,
+						ChunksDone:  curDone,
+						TotalChunks: len(indices),
+					})
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if firstEr != nil {
+		return firstEr
+	}
+	return ctx.Err()
 }
 
 func buildManifest(filePaths []string, chunkSize int64) ([]FileManifest, []chunkRef, int64, error) {
