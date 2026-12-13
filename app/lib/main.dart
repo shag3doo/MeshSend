@@ -9,7 +9,7 @@ import 'ffi/meshsend_bridge.dart';
 import 'widgets/qr_sheet.dart';
 
 const _buyMeACoffeeUrl = 'https://buymeacoffee.com/karlbasaong';
-const _appVersion = '0.1.9';
+const _appVersion = '0.1.10';
 
 void main() {
   runApp(const MeshSendApp());
@@ -129,7 +129,8 @@ class _HomeScreenState extends State<HomeScreen> {
       if (Platform.isMacOS) {
         await Process.run('open', ['-R', filePath]);
       } else if (Platform.isWindows) {
-        await Process.run('explorer', ['/select,$filePath']);
+        final winPath = filePath.replaceAll('/', '\\');
+        await Process.run('explorer.exe', ['/select,', winPath]);
       } else if (Platform.isLinux) {
         await Process.run('xdg-open', [File(filePath).parent.path]);
       }
