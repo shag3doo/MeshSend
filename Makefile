@@ -7,7 +7,7 @@ test:
 	go test -v -race ./core ./cabi ./cmd/...
 
 test-all: test cabi-mac
-	cd app && flutter test
+	cd app && flutter analyze --no-fatal-infos --no-fatal-warnings && flutter test
 
 rebuild:
 	bash scripts/release.sh local

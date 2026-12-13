@@ -1016,14 +1016,6 @@ class _PinPromptDialogState extends State<_PinPromptDialog> {
         onSubmitted: (v) => Navigator.pop(context, v.trim()),
       ),
       actions: [
-        TextButton.icon(
-          onPressed: () {
-            Navigator.pop(context);
-            widget.onCheckUpdates();
-          },
-          icon: const Icon(Icons.system_update_alt, size: 18),
-          label: const Text('Check for Updates'),
-        ),
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
         FilledButton(
           onPressed: () => Navigator.pop(context, _controller.text.trim()),
@@ -1083,14 +1075,6 @@ class _SendTextDialogState extends State<_SendTextDialog> {
         ),
       ),
       actions: [
-        TextButton.icon(
-          onPressed: () {
-            Navigator.pop(context);
-            widget.onCheckUpdates();
-          },
-          icon: const Icon(Icons.system_update_alt, size: 18),
-          label: const Text('Check for Updates'),
-        ),
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
         FilledButton(
           onPressed: () => Navigator.pop(context, _controller.text),
