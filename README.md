@@ -240,3 +240,13 @@ If MeshSend saves you time, consider supporting development:
 ## License
 
 MeshSend is free software licensed under the **GNU General Public License v3.0 (GPLv3)** — see [LICENSE](LICENSE) for details.
+
+---
+
+## Code Signing Policy
+
+Free code signing is provided by [SignPath.io](https://signpath.io/), with a certificate by [SignPath Foundation](https://signpath.org/) (pending onboarding approval).
+
+- **Committers & Reviewers**: [@shag3doo](https://github.com/shag3doo)
+- **Approvers**: [@shag3doo](https://github.com/shag3doo)
+- **Privacy**: MeshSend does not collect telemetry, analytics, or transfer files through any central MeshSend server. All builds are produced transparently from this public repository via GitHub Actions.
